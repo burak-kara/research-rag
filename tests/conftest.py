@@ -94,3 +94,69 @@ def unit_vec(i) -> np.ndarray:
 
 def chunk_id_at(store: Store, doc_id: str, ord: int) -> int:
     return store._conn.execute("SELECT id FROM chunks WHERE doc_id=? AND ord=?", (doc_id, ord)).fetchone()[0]
+
+
+# --- hybrid-search fixture ---------------------------------------------------------------
+
+RRF_QUERY = "zzrrfterm"
+
+
+def near_query(cos: float, j: int) -> np.ndarray:
+    """Unit vector with cosine `cos` to unit_vec-free axis 0 (the RRF query vector)."""
+    v = np.zeros(768, dtype=np.float32)
+    v[0] = cos
+    v[j] = (1 - cos**2) ** 0.5
+    return v
+
+
+def middle_chunk_id(store: Store) -> int:
+    """Id of the ord-2 chunk of the 5-chunk document 'seq'."""
+    return chunk_id_at(store, "seq", 2)
+
+
+@pytest.fixture
+def indexed_store(tmp_path, fake_embedder) -> Store:
+    """Small mixed library.
+
+    RRF construction for query RRF_QUERY (query vector = axis 0):
+      FTS ranks:    A 1, C 2 (B and fillers do not contain the term)
+      vector ranks: B 1, C 2, fillers 3-5, A 6  ->  C scores highest; A cannot tie C.
+    """
+    from research_rag.embed import format_query
+
+    fake_embedder.vectors[format_query(RRF_QUERY)] = near_query(1.0, 1)
+    store = Store(tmp_path / "index.sqlite")
+
+    store.replace_document(
+        doc_rec("iso", type="spec-pdf", cite_as="ISO/IEC 14496-12:2022"),
+        [(chunk(0, "The tfdt box carries the base media decode time.", ["Boxes", "tfdt"], section="8.8.12",
+                page_start=14, page_end=14, page_label_start="12", page_label_end="12"), unit_vec(10), 10),
+         (chunk(1, "Sample entries describe codecs.", ["Boxes"], section="8.5", page_start=9,
+                page_end=9, page_label_start="7", page_label_end="7"), unit_vec(11), 8)])
+    store.replace_document(
+        doc_rec("seq", type="paper", cite_as="Seq 2024"),
+        [(chunk(i, f"sequence chunk number {i} body", ["Seq"], page_start=i + 1, page_end=i + 1),
+          unit_vec(20 + i), 8) for i in range(5)])
+    store.replace_document(
+        doc_rec("hls", type="spec-html", cite_as="RFC 8216bis-15", path="/lib/hls.html",
+                origin="https://example.org/hls/"),
+        [(chunk(0, "The EXT-X-PART tag identifies a Partial Segment.", ["Tags"], section="4.4.4.9",
+                anchor="part-tag"), unit_vec(30), 10),
+         (chunk(1, "A part of the playlist", ["Tags"], section="4.1"), unit_vec(31), 6)])
+
+    rrf = [
+        ("A", "zzrrfterm zzrrfterm", near_query(0.30, 2)),
+        ("B", "unrelated vector favourite", near_query(0.99, 3)),
+        ("C", "zzrrfterm with some extra padding words to lengthen it", near_query(0.98, 4)),
+        ("F1", "filler one", near_query(0.97, 5)),
+        ("F2", "filler two", near_query(0.96, 6)),
+        ("F3", "filler three", near_query(0.95, 7)),
+    ]
+    store.replace_document(
+        doc_rec("rrf", type="paper", cite_as="RRF 2024"),
+        [(chunk(i, text, ["RRF"]), vec, 8) for i, (_, text, vec) in enumerate(rrf)])
+    return store
+
+
+def rrf_chunk_id(store: Store, label: str) -> int:
+    return chunk_id_at(store, "rrf", ["A", "B", "C", "F1", "F2", "F3"].index(label))
