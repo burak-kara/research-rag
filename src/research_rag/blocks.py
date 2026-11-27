@@ -60,6 +60,18 @@ _ROMAN_SECTION_RE = re.compile(r"[IVXLC]+")
 class HeadingState:
     last_numbered: int = 0  # depth of the last numbered heading
     roman: str | None = None  # last depth-1 heading if roman ("II"), else None
+    letter: str | None = None  # last subsection letter under that roman section
+
+
+def _is_subsection_letter(section: str, state: HeadingState) -> bool:
+    """Is a bare depth-1 `section` a lettered subsection of the active roman section?"""
+    if not state.roman or not re.fullmatch(r"[A-Z]", section):
+        return False
+    if not _ROMAN_SECTION_RE.fullmatch(section):
+        return True
+    # I, V, X, L, C are ambiguous: a subsection only when it is the next letter.
+    expected = "A" if state.letter is None else chr(ord(state.letter) + 1)
+    return section == expected
 
 
 def classify_heading(text: str, state: HeadingState) -> tuple[str | None, int, HeadingState]:
@@ -73,13 +85,12 @@ def classify_heading(text: str, state: HeadingState) -> tuple[str | None, int, H
     section, depth = parse_section_number(text)
     if not depth:
         return None, state.last_numbered + 1, state
-    if depth == 1 and re.fullmatch(r"[A-Z]", section) and not _ROMAN_SECTION_RE.fullmatch(section):
-        if state.roman:
-            return f"{state.roman}.{section}", 2, HeadingState(2, state.roman)
     if depth == 1:
+        if _is_subsection_letter(section, state):
+            return f"{state.roman}.{section}", 2, HeadingState(2, state.roman, section)
         roman = section if _ROMAN_SECTION_RE.fullmatch(section) else None
         return section, 1, HeadingState(1, roman)
-    return section, depth, HeadingState(depth, state.roman)
+    return section, depth, HeadingState(depth, state.roman, state.letter)
 
 
 _FURNITURE_RES = [

@@ -33,11 +33,6 @@ def test_is_furniture_keeps_content():
     assert not is_furniture("The tfdt box carries baseMediaDecodeTime.")
 
 
-@pytest.mark.parametrize("headings,levels", [
-    (["Foreword", "Introduction"], [1, 1]),
-    (["8.8.12 Box", "Syntax", "Semantics"], [3, 4, 4]),
-    (["8.8.12 Box", "Syntax", "9 Next"], [3, 4, 1]),
-])
 def _classify(headings):
     state, got = HeadingState(), []
     for h in headings:
@@ -62,3 +57,18 @@ def test_bare_letter_nests_under_roman_section():
 
 def test_bare_letter_is_annex_without_roman_section():
     assert _classify(["10.4 iframe Attacks", "A. References"]) == [("10.4", 2), ("A", 1)]
+
+
+def test_roman_looking_letters_are_subsections_when_expected():
+    got = _classify(["II. Related", "A. x", "B. y", "C. z", "D. w", "III. Next"])
+    assert got == [("II", 1), ("II.A", 2), ("II.B", 2), ("II.C", 2), ("II.D", 2), ("III", 1)]
+
+
+def test_roman_letter_out_of_sequence_is_roman():
+    got = _classify(["I. Intro", "A. a", "B. b", "C. c", "V. Five"])
+    assert got[-1] == ("V", 1)
+
+
+def test_letter_i_after_h_is_subsection():
+    heads = ["IV. Eval"] + [f"{c}. t" for c in "ABCDEFGHI"]
+    assert _classify(heads)[-1] == ("IV.I", 2)
