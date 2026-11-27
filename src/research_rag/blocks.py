@@ -26,8 +26,10 @@ class ParsedDoc:
 _NUMERIC = r"\d+(?:\.\d+)*"
 _ANNEX = r"(?:Annex|Appendix) [A-Z]"
 _LETTERED = r"[A-Z](?:\.\d+)+"
+_BARE_ANNEX = r"[A-Z](?=\.\s)"
 _SECTION_RE = re.compile(
-    rf"^(?:(?P<num>{_NUMERIC})|(?P<annex>{_ANNEX})|(?P<let>{_LETTERED}))\.?(?=\s)(?P<rest>\s*\S?)"
+    rf"^(?:(?P<num>{_NUMERIC})|(?P<annex>{_ANNEX})|(?P<let>{_LETTERED})|(?P<bare>{_BARE_ANNEX}))"
+    r"(?P<dot>\.?)(?=\s)(?P<rest>\s*\S?)"
 )
 
 
@@ -38,8 +40,11 @@ def parse_section_number(heading: str) -> tuple[str | None, int | None]:
         return None, None
     if m["annex"]:
         return m["annex"], 1
+    if m["bare"]:
+        return m["bare"], 1
     if m["num"]:
-        if m["rest"].strip().islower():  # "2 seconds of video"
+        single = "." not in m["num"] and not m["dot"]
+        if single and m["rest"].strip().islower():  # "2 seconds of video"
             return None, None
         return m["num"], m["num"].count(".") + 1
     return m["let"], m["let"].count(".") + 1

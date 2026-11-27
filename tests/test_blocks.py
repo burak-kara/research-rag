@@ -12,6 +12,9 @@ from research_rag.blocks import classify_heading, is_furniture, parse_section_nu
     ("3. Method", ("3", 1)),
     ("Introduction", (None, None)),
     ("2 seconds of video", (None, None)),
+    ("10.4 iframe Attacks", ("10.4", 2)),
+    ("3. method", ("3", 1)),
+    ("A. References", ("A", 1)),
 ])
 def test_parse_section_number(h, exp):
     assert parse_section_number(h) == exp
