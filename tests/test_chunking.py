@@ -174,6 +174,54 @@ def test_oversize_list_splits_between_items():
     assert got == items
 
 
+GRID_HEADER = [
+    "+======+================================+",
+    "| ID   | Message                        |",
+    "|      | (wrapped header cell)          |",
+    "+======+================================+",
+]
+
+
+def _grid_rows(n: int) -> list[str]:
+    """RFC-style grid table body rows, each two text lines plus its closing border."""
+    return [f"| {i:<4} | MESSAGE_{i:<23}|\n|      | continued {i:<20} |\n+------+--------------------------------+"
+            for i in range(n)]
+
+
+def _assert_grid_pieces(texts: list[str], rows: list[str], lead: str, max_tokens: int) -> None:
+    head = "\n".join(GRID_HEADER)
+    assert len(texts) > 1
+    for t in texts:
+        assert t.startswith(lead + head + "\n") and estimate_tokens(t) <= max_tokens
+    for row in rows:
+        assert sum(row in t for t in texts) == 1  # every row intact, in exactly one piece
+    body = [t[len(lead + head) + 1:] for t in texts]
+    assert "\n".join(body) == "\n".join(rows)
+
+
+def test_oversize_grid_table_splits_by_rows_with_header():
+    rows = _grid_rows(150)
+    doc = ParsedDoc([Block("heading", "9 Control Messages", page=1, section="9", level=1),
+                     Block("text", "\n".join(GRID_HEADER + rows), page=1)])
+    chunks = chunk_document(doc, target=500, cap=1024)
+    _assert_grid_pieces([c.text for c in chunks], rows, "# 9 Control Messages\n\n", BUDGET)
+
+
+def test_split_chunk_splits_grid_table_with_header():
+    rows = _grid_rows(30)
+    c = Chunk(0, "# 9 Control Messages\n\n" + "\n".join(GRID_HEADER + rows), ["9 Control Messages"], "9",
+              None, None, None, None, None)
+    pieces = split_chunk(c, 150)
+    _assert_grid_pieces([p.text for p in pieces], rows, "# 9 Control Messages\n\n", 150)
+
+
+def test_oversize_preformatted_block_keeps_line_breaks():
+    lines = [f"   field_{i} (i),  // {'x' * 30}" for i in range(400)]
+    chunks = chunk_document(doc_single_text("\n".join(lines)), target=500, cap=1024)
+    assert len(chunks) > 1
+    assert [l for c in chunks for l in c.text.split("\n")] == lines
+
+
 def test_split_pieces_track_their_own_pages():
     blocks = [Block("heading", "1 Big", page=1, section="1", level=1)]
     blocks += [Block("text", _body(300, f"p{p}"), page=p) for p in range(1, 7)]

@@ -13,6 +13,7 @@ _PREFIX_RESERVE = 64  # tokens left for the embedding prefix
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _HEADING_LINE_RE = re.compile(r"#{1,6} [^\n]*")
 _TABLE_SEPARATOR_RE = re.compile(r"[|\s:-]*-[|\s:-]*")
+_GRID_BORDER_RE = re.compile(r"\s*\+[-=+]*\+\s*")  # RFC table border: +----+ or +====+
 _PARA_SEP = "\n\n"
 
 
@@ -112,15 +113,41 @@ def _is_table(lines: list[str]) -> bool:
     return len(lines) >= 2 and lines[0].startswith("|") and bool(_TABLE_SEPARATOR_RE.fullmatch(lines[1]))
 
 
+def _grid_rows(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Split an RFC grid table into its header lines and its body rows (each row ends at a border)."""
+    end = next((i for i, l in enumerate(lines) if i > 0 and "=" in l and _GRID_BORDER_RE.fullmatch(l)), None)
+    header = lines[: end + 1] if end is not None else []
+    rows: list[str] = []
+    cur: list[str] = []
+    for line in lines[len(header):]:
+        cur.append(line)
+        if _GRID_BORDER_RE.fullmatch(line):
+            rows.append("\n".join(cur))
+            cur = []
+    if cur:
+        rows.append("\n".join(cur))
+    return header, rows
+
+
+def _fits_header(header: list[str], limit: int) -> bool:
+    """A repeated header may use at most half a piece, else it would crowd out the rows."""
+    return len("\n".join(header)) + 1 <= limit // 2
+
+
 def _split_body(text: str, limit: int) -> list[str]:
-    """Split one oversize block into pieces <= limit: table rows, list items, or sentences."""
+    """Split one oversize block into pieces <= limit: table rows, lines, or sentences."""
     lines = text.split("\n")
     if _is_table(lines):
         header = lines[:2]
-        if len("\n".join(header)) + 1 <= limit // 2:  # else the header would crowd out the rows
+        if _fits_header(header, limit):
             return _pack_lines(lines[2:], limit, header)
         return _pack_lines(lines, limit, [])
-    if len(lines) > 1 and all(l.startswith("- ") for l in lines):
+    if _GRID_BORDER_RE.fullmatch(lines[0]):
+        header, rows = _grid_rows(lines)
+        if header and _fits_header(header, limit):
+            return _pack_lines(rows, limit, header)
+        return _pack_lines(lines[: len(header)] + rows, limit, [])
+    if len(lines) > 1:  # lists, preformatted text, artwork: keep line breaks
         return _pack_lines(lines, limit, [])
     return _split_text(text, limit)
 
