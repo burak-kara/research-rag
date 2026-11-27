@@ -1,6 +1,6 @@
 import pytest
 
-from research_rag.blocks import is_furniture, parse_section_number
+from research_rag.blocks import classify_heading, is_furniture, parse_section_number
 
 
 @pytest.mark.parametrize("h,exp", [
@@ -24,3 +24,16 @@ def test_is_furniture(t):
 
 def test_is_furniture_keeps_content():
     assert not is_furniture("The tfdt box carries baseMediaDecodeTime.")
+
+
+@pytest.mark.parametrize("headings,levels", [
+    (["Foreword", "Introduction"], [1, 1]),
+    (["8.8.12 Box", "Syntax", "Semantics"], [3, 4, 4]),
+    (["8.8.12 Box", "Syntax", "9 Next"], [3, 4, 1]),
+])
+def test_heading_levels_do_not_cascade(headings, levels):
+    last, got = 0, []
+    for h in headings:
+        _, level, last = classify_heading(h, last)
+        got.append(level)
+    assert got == levels

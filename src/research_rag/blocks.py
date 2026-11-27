@@ -45,6 +45,18 @@ def parse_section_number(heading: str) -> tuple[str | None, int | None]:
     return m["let"], m["let"].count(".") + 1
 
 
+def classify_heading(text: str, last_numbered: int) -> tuple[str | None, int, int]:
+    """Return (section, level, new last_numbered_depth) for a heading.
+
+    Numbered headings take their section depth; unnumbered ones sit one level
+    below the last numbered heading (1 if none) and leave that depth unchanged.
+    """
+    section, depth = parse_section_number(text)
+    if depth:
+        return section, depth, depth
+    return None, last_numbered + 1, last_numbered
+
+
 _FURNITURE_RES = [
     re.compile(r"^©\s*(ISO/IEC|ISO|IEC|ITU)", re.IGNORECASE),
     re.compile(r"All rights reserved\.?$", re.IGNORECASE),
@@ -64,7 +76,7 @@ def docling_items_to_blocks(doc) -> list[Block]:
     blocks: list[Block] = []
     list_lines: list[str] = []
     list_page: int | None = None
-    last_depth = 0
+    last_numbered = 0
 
     def flush_list() -> None:
         nonlocal list_lines
@@ -91,9 +103,8 @@ def docling_items_to_blocks(doc) -> list[Block]:
             if not text or is_furniture(text):
                 continue
             if isinstance(item, (SectionHeaderItem, TitleItem)):
-                section, depth = parse_section_number(text)
-                last_depth = depth if depth else last_depth + 1
-                blocks.append(Block("heading", text, page=page, section=section, level=last_depth))
+                section, level, last_numbered = classify_heading(text, last_numbered)
+                blocks.append(Block("heading", text, page=page, section=section, level=level))
             else:
                 blocks.append(Block("text", text, page=page))
     flush_list()
