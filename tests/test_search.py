@@ -1,6 +1,7 @@
 import pytest
-from conftest import RRF_QUERY, chunk, doc_rec, rrf_chunk_id, unit_vec
+from conftest import RRF_QUERY, chunk, chunk_id_at, doc_rec, rrf_chunk_id, unit_vec
 
+from research_rag.embed import format_query
 from research_rag.search import Searcher, build_fts_query
 from research_rag.store import Store
 
@@ -20,6 +21,7 @@ def test_build_fts_query():
     assert build_fts_query("--- ***") is None
     assert build_fts_query("a AND NOT b") == '"a" OR "AND" OR "NOT" OR "b"'
     assert build_fts_query('"tfdt') == '"tfdt"'
+    assert build_fts_query("naïve") == '"naïve"'
     assert build_fts_query("col:val") == '"col val"'
 
 
@@ -65,7 +67,21 @@ def test_filters_and_k(indexed_store, fake_embedder):
 
 
 def test_matrix_reloads_after_reindex(indexed_store, fake_embedder):
+    # Vector side must be decisive: the query text matches nothing in FTS.
+    fake_embedder.vectors[format_query("qqvec")] = unit_vec(7)
     s = Searcher(indexed_store, fake_embedder)
-    s.search("x")
+    s.search("qqvec")  # loads the matrix cache
     indexed_store.replace_document(doc_rec("new"), [(chunk(0, "brand new zzqx"), unit_vec(7), 5)])
-    assert any(h.doc_id == "new" for h in s.search("zzqx"))
+    old_id = chunk_id_at(indexed_store, "new", 0)
+    assert s.search("qqvec", k=1)[0].doc_id == "new"
+    assert [h.doc_id for h in s.search("qqvec", k=1, doc_ids=["new"])] == ["new"]
+
+    indexed_store.replace_document(doc_rec("new"), [(chunk(0, "replacement text"), unit_vec(8), 5)])
+    assert old_id not in {h.chunk_id for h in s.search("qqvec", k=50)}
+    assert not s.is_empty()
+
+
+def test_non_ascii_query_matches_via_fts(indexed_store, fake_embedder):
+    indexed_store.replace_document(doc_rec("nv"), [(chunk(0, "a naive approach"), unit_vec(9), 5)])
+    # FTS only: the random query vector cannot be what ranks this chunk first (phrase match gives 1/61 + vector).
+    assert "nv" in {h.doc_id for h in Searcher(indexed_store, fake_embedder).search("naïve", k=1)}

@@ -13,7 +13,7 @@ RRF_K = 60
 TOP_N = 50
 
 _EDGE_PUNCT = re.compile(r"^[^\w\-.]+|[^\w\-.]+$")
-_RUNS = re.compile(r"[A-Za-z0-9]+")
+_RUNS = re.compile(r"[^\W_]+")
 
 
 def build_fts_query(q: str) -> str | None:
