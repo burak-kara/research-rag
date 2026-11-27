@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from research_rag.blocks import ParsedDoc
 
-CHUNKER_VERSION = "1"
+CHUNKER_VERSION = "2"
 
 _CHARS_PER_TOKEN = 3.5
 _PREFIX_RESERVE = 64  # tokens left for the embedding prefix

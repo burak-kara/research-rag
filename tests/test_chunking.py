@@ -278,4 +278,4 @@ def test_estimate_tokens():
 
 
 def test_chunker_version():
-    assert CHUNKER_VERSION == "1"
+    assert CHUNKER_VERSION == "2"
