@@ -1,0 +1,79 @@
+Network Working Group                                       A. Author
+Internet-Draft                                         Example Inc.
+Intended status: Standards Track                      2 November 2026
+Expires: 6 May 2027
+
+
+                        An Example Draft
+                         example-draft
+
+Abstract
+
+   This document is an example used to test the parser.
+
+Status of This Memo
+
+   This Internet-Draft is submitted in full conformance with the
+   provisions of BCP 78 and BCP 79.
+
+Copyright Notice
+
+   Copyright (c) 2026 IETF Trust and the persons identified as the
+   document authors.  All rights reserved.
+
+Table of Contents
+
+   1.  Introduction  . . . . . . . . . . . . . . . . . . . . . . .   2
+     1.1.  Terms . . . . . . . . . . . . . . . . . . . . . . . . .   2
+   Appendix A.  Change Log . . . . . . . . . . . . . . . . . . . .   3
+
+1.  Introduction
+
+   This is the introduction.  It has a paragraph that is short.
+
+1.1.  Terms
+
+   The key words in this document are to be interpreted as described
+   in a way that continues across the page break and keeps going so
+   that the paragraph spans two pages
+
+
+
+Author                  Expires 6 May 2027                  [Page 1]
+Internet-Draft              example-draft              November 2026
+
+
+   without being split into two separate paragraphs by the page
+   furniture in the middle of it.
+
+5.2.  Delivery Timeouts and Data Reliability for Very Long Section Titles That
+      Wrap
+
+   A message flows as follows:
+
+   +--------+     +--------+
+   | Client |---->| Server |
+   +--------+     +--------+
+
+   After the diagram, a closing sentence.
+
+
+
+Author                  Expires 6 May 2027                  [Page 2]
+Internet-Draft              example-draft              November 2026
+
+
+   This is the baseline paragraph on page three.
+
+Appendix A.  Change Log
+
+   Initial version.
+
+Authors' Addresses
+
+   A. Author
+   Example Inc.
+
+
+
+Author                  Expires 6 May 2027                  [Page 3]
