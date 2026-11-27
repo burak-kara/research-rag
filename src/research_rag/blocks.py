@@ -26,9 +26,10 @@ class ParsedDoc:
 _NUMERIC = r"\d+(?:\.\d+)*"
 _ANNEX = r"(?:Annex|Appendix) [A-Z]"
 _LETTERED = r"[A-Z](?:\.\d+)+"
+_ROMAN = r"[IVXLC]+(?=\.\s)"
 _BARE_ANNEX = r"[A-Z](?=\.\s)"
 _SECTION_RE = re.compile(
-    rf"^(?:(?P<num>{_NUMERIC})|(?P<annex>{_ANNEX})|(?P<let>{_LETTERED})|(?P<bare>{_BARE_ANNEX}))"
+    rf"^(?:(?P<num>{_NUMERIC})|(?P<annex>{_ANNEX})|(?P<let>{_LETTERED})|(?P<roman>{_ROMAN})|(?P<bare>{_BARE_ANNEX}))"
     r"(?P<dot>\.?)(?=\s)(?P<rest>\s*\S?)"
 )
 
@@ -40,6 +41,8 @@ def parse_section_number(heading: str) -> tuple[str | None, int | None]:
         return None, None
     if m["annex"]:
         return m["annex"], 1
+    if m["roman"]:
+        return m["roman"], 1
     if m["bare"]:
         return m["bare"], 1
     if m["num"]:
@@ -50,16 +53,33 @@ def parse_section_number(heading: str) -> tuple[str | None, int | None]:
     return m["let"], m["let"].count(".") + 1
 
 
-def classify_heading(text: str, last_numbered: int) -> tuple[str | None, int, int]:
-    """Return (section, level, new last_numbered_depth) for a heading.
+_ROMAN_SECTION_RE = re.compile(r"[IVXLC]+")
+
+
+@dataclass(frozen=True)
+class HeadingState:
+    last_numbered: int = 0  # depth of the last numbered heading
+    roman: str | None = None  # last depth-1 heading if roman ("II"), else None
+
+
+def classify_heading(text: str, state: HeadingState) -> tuple[str | None, int, HeadingState]:
+    """Return (section, level, new state) for a heading.
 
     Numbered headings take their section depth; unnumbered ones sit one level
-    below the last numbered heading (1 if none) and leave that depth unchanged.
+    below the last numbered heading (1 if none) and leave the state unchanged.
+    A bare letter ("A. Streaming") is a subsection of the active roman section
+    ("II" -> "II.A"), otherwise an annex-style top-level section.
     """
     section, depth = parse_section_number(text)
-    if depth:
-        return section, depth, depth
-    return None, last_numbered + 1, last_numbered
+    if not depth:
+        return None, state.last_numbered + 1, state
+    if depth == 1 and re.fullmatch(r"[A-Z]", section) and not _ROMAN_SECTION_RE.fullmatch(section):
+        if state.roman:
+            return f"{state.roman}.{section}", 2, HeadingState(2, state.roman)
+    if depth == 1:
+        roman = section if _ROMAN_SECTION_RE.fullmatch(section) else None
+        return section, 1, HeadingState(1, roman)
+    return section, depth, HeadingState(depth, state.roman)
 
 
 _FURNITURE_RES = [
@@ -81,7 +101,7 @@ def docling_items_to_blocks(doc) -> list[Block]:
     blocks: list[Block] = []
     list_lines: list[str] = []
     list_page: int | None = None
-    last_numbered = 0
+    state = HeadingState()
 
     def flush_list() -> None:
         nonlocal list_lines
@@ -108,7 +128,7 @@ def docling_items_to_blocks(doc) -> list[Block]:
             if not text or is_furniture(text):
                 continue
             if isinstance(item, (SectionHeaderItem, TitleItem)):
-                section, level, last_numbered = classify_heading(text, last_numbered)
+                section, level, state = classify_heading(text, state)
                 blocks.append(Block("heading", text, page=page, section=section, level=level))
             else:
                 blocks.append(Block("text", text, page=page))

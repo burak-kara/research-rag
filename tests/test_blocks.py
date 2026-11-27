@@ -1,6 +1,6 @@
 import pytest
 
-from research_rag.blocks import classify_heading, is_furniture, parse_section_number
+from research_rag.blocks import HeadingState, classify_heading, is_furniture, parse_section_number
 
 
 @pytest.mark.parametrize("h,exp", [
@@ -15,6 +15,10 @@ from research_rag.blocks import classify_heading, is_furniture, parse_section_nu
     ("10.4 iframe Attacks", ("10.4", 2)),
     ("3. method", ("3", 1)),
     ("A. References", ("A", 1)),
+    ("I. Introduction", ("I", 1)),
+    ("II. RELATED WORK", ("II", 1)),
+    ("IV. Evaluation", ("IV", 1)),
+    ("IV characteristics", (None, None)),
 ])
 def test_parse_section_number(h, exp):
     assert parse_section_number(h) == exp
@@ -34,9 +38,27 @@ def test_is_furniture_keeps_content():
     (["8.8.12 Box", "Syntax", "Semantics"], [3, 4, 4]),
     (["8.8.12 Box", "Syntax", "9 Next"], [3, 4, 1]),
 ])
-def test_heading_levels_do_not_cascade(headings, levels):
-    last, got = 0, []
+def _classify(headings):
+    state, got = HeadingState(), []
     for h in headings:
-        _, level, last = classify_heading(h, last)
-        got.append(level)
-    assert got == levels
+        section, level, state = classify_heading(h, state)
+        got.append((section, level))
+    return got
+
+
+@pytest.mark.parametrize("headings,levels", [
+    (["Foreword", "Introduction"], [1, 1]),
+    (["8.8.12 Box", "Syntax", "Semantics"], [3, 4, 4]),
+    (["8.8.12 Box", "Syntax", "9 Next"], [3, 4, 1]),
+])
+def test_heading_levels_do_not_cascade(headings, levels):
+    assert [lv for _, lv in _classify(headings)] == levels
+
+
+def test_bare_letter_nests_under_roman_section():
+    got = _classify(["I. Introduction", "II. Related Work", "A. Adaptive Streaming", "B. CDNs", "III. Design"])
+    assert got == [("I", 1), ("II", 1), ("II.A", 2), ("II.B", 2), ("III", 1)]
+
+
+def test_bare_letter_is_annex_without_roman_section():
+    assert _classify(["10.4 iframe Attacks", "A. References"]) == [("10.4", 2), ("A", 1)]
