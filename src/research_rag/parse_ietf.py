@@ -9,6 +9,7 @@ _FOOTER_RE = re.compile(r"\[Page (\d+)\]\s*$")
 _HEADER_RE = re.compile(r"^(Internet-Draft|RFC \d+)\s{2,}\S.*\s{2,}\S")
 _NUMBERED_RE = re.compile(r"^((\d+\.)+|Appendix [A-Z]\.|[A-Z]\.(\d+\.)*)\s+\S")
 _SENTENCE_END_RE = re.compile(r"[.!?:;]\s*$")
+_LIST_ITEM_RE = re.compile(r"^\s+(?:[-*o]|\d+\.|\[\d+\])\s")
 _BOILERPLATE = {"status of this memo", "copyright notice", "table of contents"}
 _MAX_UNNUMBERED = 70
 
@@ -51,14 +52,15 @@ def _join_pages(pages: list[tuple[int, list[str]]]) -> list[Line]:
     """Concatenate pages; a paragraph cut mid-sentence by a page break stays whole.
 
     Page padding hides whether a paragraph break fell on the boundary, so a break
-    is kept when either boundary line is at column 0 (a heading) or the page ends
-    on sentence-final punctuation.
+    is kept when either boundary line is at column 0 (a heading), the page ends
+    on sentence-final punctuation, or the next page starts with a list item.
     """
     lines: list[Line] = []
     for number, content in pages:
         if lines:
             prev, nxt = lines[-1][0], content[0]
-            if not (prev[:1].isspace() and nxt[:1].isspace()) or _SENTENCE_END_RE.search(prev):
+            if (not (prev[:1].isspace() and nxt[:1].isspace()) or _SENTENCE_END_RE.search(prev)
+                    or _LIST_ITEM_RE.match(nxt)):
                 lines.append(("", number))
         lines.extend((ln.rstrip(), number) for ln in content)
     return lines
