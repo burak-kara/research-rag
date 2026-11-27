@@ -6,7 +6,7 @@ from typing import get_args
 
 import yaml
 
-from research_rag.config import load_config
+from research_rag.config import ConfigError, load_config
 from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.indexer import run_index, status_rows
@@ -133,7 +133,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

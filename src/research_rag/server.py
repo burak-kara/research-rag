@@ -3,13 +3,14 @@
 stdout is the protocol channel: nothing here may print to it.
 """
 
+import sys
 from dataclasses import asdict
 from typing import get_args
 
 from mcp.server.mcpserver import MCPServer
 
 from research_rag.citation import format_citation
-from research_rag.config import Config, load_config
+from research_rag.config import Config, ConfigError, load_config
 from research_rag.embed import Embedder, EmbedError, make_embedder
 from research_rag.manifest import DocType, Manifest
 from research_rag.search import Searcher
@@ -91,4 +92,9 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
 
 
 def main() -> None:
-    build_server(load_config()).run()
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(2)
+    build_server(cfg).run()
