@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from pathlib import Path, PurePosixPath
+from typing import Literal, get_args
+from urllib.parse import urlparse
+
+import httpx
+import pathspec
+
+from research_rag.config import Config
+
+DocType = Literal["paper", "spec-pdf", "spec-html", "ietf-draft"]
+
+ALWAYS_IGNORED = {"manifest.json", ".ragignore"}
+
+
+class UnsupportedType(ValueError):
+    pass
+
+
+@dataclass
+class Entry:
+    id: str
+    path: str
+    sha256: str
+    title: str
+    cite_as: str
+    type: DocType
+    edition: str | None
+    origin: str | None
+    added: str
+
+
+class Manifest:
+    def __init__(self, cfg: Config, entries: list[Entry]):
+        self.cfg = cfg
+        self.entries = entries
+
+    @property
+    def _file(self) -> Path:
+        return self.cfg.library_dir / "manifest.json"
+
+    @classmethod
+    def load(cls, cfg: Config) -> Manifest:
+        f = cfg.library_dir / "manifest.json"
+        if not f.exists():
+            return cls(cfg, [])
+        data = json.loads(f.read_text(encoding="utf-8"))
+        return cls(cfg, [Entry(**e) for e in data["entries"]])
+
+    def save(self) -> None:
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"entries": [asdict(e) for e in self.entries]}
+        self._file.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def by_id(self, id: str) -> Entry | None:
+        return next((e for e in self.entries if e.id == id), None)
+
+    def by_sha(self, sha: str) -> Entry | None:
+        return next((e for e in self.entries if e.sha256 == sha), None)
+
+    def by_path(self, path: str) -> Entry | None:
+        return next((e for e in self.entries if e.path == path), None)
+
+    def unique_id(self, base: str) -> str:
+        candidate, n = base, 2
+        while self.by_id(candidate):
+            candidate, n = f"{base}-{n}", n + 1
+        return candidate
+
+
+@dataclass
+class ScanReport:
+    added: list[Entry] = field(default_factory=list)
+    unsupported: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+
+
+def infer_type(rel_path: str) -> DocType:
+    p = PurePosixPath(rel_path)
+    ext = p.suffix.lower()
+    if ext == ".txt":
+        return "ietf-draft"
+    if ext in (".html", ".htm"):
+        return "spec-html"
+    if ext == ".pdf":
+        return "spec-pdf" if p.parts[0] == "specs" else "paper"
+    raise UnsupportedType(f"unsupported file type: {rel_path}")
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _default_cite_as(title: str, edition: str | None) -> str:
+    return f"{title} ({edition})" if edition else title
+
+
+def _new_entry(m: Manifest, rel: str, sha: str, type: DocType, title: str | None,
+               edition: str | None, cite_as: str | None, origin: str | None) -> Entry:
+    title = title or PurePosixPath(rel).stem
+    cite_as = cite_as or _default_cite_as(title, edition)
+    return Entry(id=m.unique_id(_slug(cite_as) or "doc"), path=rel, sha256=sha, title=title,
+                 cite_as=cite_as, type=type, edition=edition, origin=origin,
+                 added=date.today().isoformat())
+
+
+def _ignore_spec(cfg: Config) -> pathspec.PathSpec:
+    f = cfg.library_dir / ".ragignore"
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    return pathspec.PathSpec.from_lines("gitignore", lines)
+
+
+def scan(cfg: Config, *, dry_run: bool = False) -> ScanReport:
+    m = Manifest.load(cfg)
+    spec = _ignore_spec(cfg)
+    report = ScanReport()
+    lib = cfg.library_dir
+    seen: set[str] = set()
+    for f in sorted(p for p in lib.rglob("*") if p.is_file()):
+        rel = f.relative_to(lib).as_posix()
+        seen.add(rel)
+        if rel in ALWAYS_IGNORED or any(part.startswith(".") for part in rel.split("/")) or spec.match_file(rel):
+            continue
+        if m.by_path(rel):
+            continue
+        try:
+            type_ = infer_type(rel)
+        except UnsupportedType:
+            report.unsupported.append(rel)
+            continue
+        entry = _new_entry(m, rel, _sha256(f), type_, None, None, None, None)
+        m.entries.append(entry)
+        report.added.append(entry)
+    report.missing = [e.path for e in m.entries if not (lib / e.path).is_file()]
+    if not dry_run:
+        m.save()
+    return report
+
+
+def _type_from_content_type(content_type: str) -> DocType | None:
+    ct = content_type.split(";")[0].strip().lower()
+    if ct == "application/pdf":
+        return "paper"
+    if ct in ("text/html", "application/xhtml+xml"):
+        return "spec-html"
+    return None
+
+
+def _download(url: str, dest_dir: Path, transport: httpx.BaseTransport | None) -> tuple[Path, DocType | None]:
+    with httpx.Client(follow_redirects=True, transport=transport, timeout=60) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+    inferred = _type_from_content_type(resp.headers.get("content-type", ""))
+    name = PurePosixPath(urlparse(str(resp.url)).path).name or "download"
+    if not PurePosixPath(name).suffix:
+        name += {"paper": ".pdf", "spec-html": ".html"}.get(inferred or "", "")
+    path = dest_dir / name
+    path.write_bytes(resp.content)
+    return path, inferred
+
+
+def _free_name(dest_dir: Path, name: str, sha: str) -> Path:
+    p = PurePosixPath(name)
+    candidate, n = dest_dir / name, 2
+    while candidate.exists() and _sha256(candidate) != sha:
+        candidate = dest_dir / f"{p.stem}-{n}{p.suffix}"
+        n += 1
+    return candidate
+
+
+def add(cfg: Config, source: str, *, into: str = "papers", type: DocType | None = None,
+        title: str | None = None, edition: str | None = None, cite_as: str | None = None,
+        origin: str | None = None, transport: httpx.BaseTransport | None = None) -> tuple[Entry, bool]:
+    with tempfile.TemporaryDirectory() as tmp:
+        if source.startswith(("http://", "https://")):
+            src, content_type = _download(source, Path(tmp), transport)
+            origin = origin or source
+            type = type or content_type
+        else:
+            src, content_type = Path(source), None
+        if type is None:
+            type = infer_type(src.name)
+        elif type not in get_args(DocType):
+            raise UnsupportedType(f"unsupported type: {type}")
+        if src.suffix.lower() not in (".pdf", ".html", ".htm", ".txt"):
+            raise UnsupportedType(f"unsupported file type: {src.name}")
+
+        sha = _sha256(src)
+        m = Manifest.load(cfg)
+        if existing := m.by_sha(sha):
+            return existing, False
+
+        dest_dir = cfg.library_dir / into
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = _free_name(dest_dir, src.name, sha)
+        shutil.copyfile(src, dest)
+
+    rel = dest.relative_to(cfg.library_dir).as_posix()
+    entry = _new_entry(m, rel, sha, type, title, edition, cite_as, origin)
+    m.entries.append(entry)
+    m.save()
+    return entry, True

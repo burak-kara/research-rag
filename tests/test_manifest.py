@@ -1,0 +1,99 @@
+import hashlib
+
+import httpx
+import pytest
+
+from conftest import put
+from research_rag import cli
+from research_rag.manifest import Manifest, UnsupportedType, add, scan
+
+
+def test_add_pdf_copies_and_registers(cfg, tmp_path):
+    src = tmp_path / "Some Paper.pdf"; src.write_bytes(b"%PDF-1.4 fake")
+    entry, new = add(cfg, str(src), type=None, title=None, edition=None, cite_as=None, origin=None)
+    assert new and entry.type == "paper" and entry.id == "some-paper"
+    assert entry.path == "papers/Some Paper.pdf"
+    assert (cfg.library_dir / "papers" / "Some Paper.pdf").read_bytes() == b"%PDF-1.4 fake"
+    assert Manifest.load(cfg).by_id("some-paper").sha256 == hashlib.sha256(b"%PDF-1.4 fake").hexdigest()
+
+
+def test_add_duplicate_is_noop(cfg, tmp_path):
+    a = tmp_path / "a.pdf"; a.write_bytes(b"%PDF same"); b = tmp_path / "b.pdf"; b.write_bytes(b"%PDF same")
+    first, _ = add(cfg, str(a), type=None, title=None, edition=None, cite_as=None, origin=None)
+    second, new = add(cfg, str(b), type=None, title=None, edition=None, cite_as=None, origin=None)
+    assert not new and second.id == first.id and len(Manifest.load(cfg).entries) == 1
+
+
+def test_add_rejects_unsupported_type(cfg, tmp_path):
+    f = tmp_path / "notes.docx"; f.write_bytes(b"x")
+    with pytest.raises(UnsupportedType): add(cfg, str(f), type=None, title=None, edition=None, cite_as=None, origin=None)
+
+
+def test_cite_as_defaults_include_edition(cfg, tmp_path):
+    f = tmp_path / "iso.pdf"; f.write_bytes(b"%PDF iso")
+    e, _ = add(cfg, str(f), type="spec-pdf", title="ISO/IEC 14496-12", edition="2022", cite_as=None, origin="purchased, ISO store")
+    assert e.cite_as == "ISO/IEC 14496-12 (2022)" and e.id == "iso-iec-14496-12-2022" and e.origin == "purchased, ISO store"
+
+
+def test_cli_add_unsupported_exits_2(cfg, tmp_path, capsys):
+    f = tmp_path / "x.docx"; f.write_bytes(b"x")
+    assert cli.main(["add", str(f)]) == 2
+    assert "unsupported" in capsys.readouterr().err.lower()
+
+
+def test_add_url_uses_content_type(cfg):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"%PDF url", headers={"Content-Type": "application/pdf"})
+
+    url = "https://example.org/download?id=7"
+    e, new = add(cfg, url, type=None, title=None, edition=None, cite_as=None, origin=None,
+                 transport=httpx.MockTransport(handler))
+    assert new and e.type == "paper" and e.origin == url
+    assert (cfg.library_dir / e.path).read_bytes() == b"%PDF url"
+
+
+def test_add_name_collision_with_different_content(cfg, tmp_path):
+    a = tmp_path / "x" / "p.pdf"; a.parent.mkdir(); a.write_bytes(b"%PDF 1")
+    b = tmp_path / "y" / "p.pdf"; b.parent.mkdir(); b.write_bytes(b"%PDF 2")
+    e1, _ = add(cfg, str(a), type=None, title=None, edition=None, cite_as=None, origin=None)
+    e2, _ = add(cfg, str(b), type=None, title=None, edition=None, cite_as=None, origin=None)
+    assert (e1.path, e2.path) == ("papers/p.pdf", "papers/p-2.pdf")
+    assert (e1.id, e2.id) == ("p", "p-2")
+
+
+def test_scan_registers_in_place_with_inferred_types(cfg):
+    put(cfg, "specs/cmaf.pdf", b"%PDF a"); put(cfg, "papers/p.pdf", b"%PDF b")
+    put(cfg, "ietf-drafts/draft-x-00.txt", b"Internet-Draft"); put(cfg, "specs/eme.html", b"<html>")
+    r = scan(cfg)
+    assert {(e.path, e.type) for e in r.added} == {("specs/cmaf.pdf", "spec-pdf"), ("papers/p.pdf", "paper"),
+        ("ietf-drafts/draft-x-00.txt", "ietf-draft"), ("specs/eme.html", "spec-html")}
+    assert (cfg.library_dir / "specs/cmaf.pdf").exists()            # not moved
+
+
+def test_scan_respects_ragignore_with_negation(cfg):
+    put(cfg, ".ragignore", b"thesis/**\n!thesis/Thesis.pdf\nown/cv.pdf\n")
+    put(cfg, "thesis/main.tex", b"x"); put(cfg, "thesis/data/1.txt", b"1"); put(cfg, "thesis/Thesis.pdf", b"%PDF t")
+    put(cfg, "own/cv.pdf", b"%PDF cv"); put(cfg, ".DS_Store", b"x")
+    r = scan(cfg)
+    assert [e.path for e in r.added] == ["thesis/Thesis.pdf"] and r.unsupported == []
+
+
+def test_scan_is_idempotent_and_reports_missing(cfg):
+    put(cfg, "papers/p.pdf", b"%PDF b"); scan(cfg)
+    (cfg.library_dir / "papers/p.pdf").unlink()
+    r = scan(cfg)
+    assert r.added == [] and r.missing == ["papers/p.pdf"]
+
+
+def test_scan_lists_unsupported(cfg):
+    put(cfg, "papers/notes.docx", b"x")
+    assert scan(cfg).unsupported == ["papers/notes.docx"]
+
+
+def test_scan_dry_run_does_not_write(cfg):
+    (cfg.library_dir / "manifest.json").unlink()
+    put(cfg, "papers/p.pdf", b"%PDF b")
+    assert len(scan(cfg, dry_run=True).added) == 1
+    assert not (cfg.library_dir / "manifest.json").exists()
+    assert len(scan(cfg).added) == 1
+    assert len(Manifest.load(cfg).entries) == 1

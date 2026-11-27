@@ -1,0 +1,30 @@
+# research-rag
+
+`research-rag` is a local RAG over a research document library (papers, specifications, IETF drafts). It indexes the documents under `library/` into a hybrid (vector + full-text) SQLite index, using embeddings from a local Ollama, and Claude Code queries it over MCP (`research-rag-mcp`).
+
+## Commands
+
+- `uv run pytest` runs the tests (`-m "not slow"` skips the Docling model tests).
+- `uv run research-rag scan [--dry-run]` registers new files under `library/`.
+- `uv run research-rag add SOURCE` copies a file or URL into `library/` and registers it.
+- `uv run research-rag index`, `uv run research-rag status`, `uv run research-rag eval` are added by later tasks.
+
+## Global constraints
+
+- Python 3.12, managed with `uv`. Entry points: `research-rag = research_rag.cli:main`, `research-rag-mcp = research_rag.server:main`.
+- Ollama at `http://localhost:11434` (env `RESEARCH_RAG_OLLAMA_URL`); model `embeddinggemma-2` (env `RESEARCH_RAG_MODEL`).
+- Vectors are 768-dim, and `dimensions: 768` is sent explicitly on every embed request. Vectors are L2-normalised before storage.
+- Query prefix: `task: search result | query: {query}`. Document prefix: `title: {title} | text: {text}`, where `title` is the heading path joined with ` › `, or `none` when empty.
+- One chunk per `/api/embed` request; `prompt_eval_count` is the chunk's token count (prefix included).
+- Chunk target 400-600 tokens (estimate), hard cap 1,024 tokens including the prefix, measured by Ollama.
+- All paths resolve from `RESEARCH_RAG_HOME` (absolute; defaults to the repo root only when running inside it). Never resolve from the current directory.
+- Index metadata (model, model digest, dims, both prefixes, chunker version) mismatching the current config triggers a full re-index, never a mixed index.
+- `index/` is gitignored.
+- Documents stay where the user puts them under `library/`. The manifest records each one's POSIX path relative to `library/`. `research-rag scan` registers new files; `library/.ragignore` (gitignore syntax) excludes files from scan.
+- Supported formats: `.pdf`, `.html`/`.htm`, and `.txt` (treated as a plain-text Internet-Draft). Anything else is unsupported.
+- Every edition is indexed equally. Citations use the manifest's `cite_as`, which includes the edition.
+- A document that fails is recorded with `status='failed'` and an error string. It never aborts a run or disappears silently.
+- Search returns at most `k=8` by default. RRF constant 60; each ranker contributes its top 50.
+
+## Spec
+
