@@ -6,7 +6,9 @@ import pytest
 
 from research_rag.chunking import estimate_tokens
 from research_rag.config import Config, load_config
+from research_rag.chunking import Chunk
 from research_rag.embed import DOC_PREFIX, QUERY_PREFIX, EmbedError
+from research_rag.store import DocRecord, Store
 
 
 @pytest.fixture
@@ -67,3 +69,28 @@ class DownEmbedder:
 @pytest.fixture
 def fake_embedder() -> FakeEmbedder:
     return FakeEmbedder()
+
+
+def doc_rec(id, type="paper", cite_as=None, sha256="sha", title=None, edition=None, origin=None,
+            path=None, status="indexed", error=None, chunker_version="1", scanned=False, n_chunks=0):
+    return DocRecord(id=id, sha256=sha256, cite_as=cite_as or id, title=title or id, edition=edition,
+                     type=type, path=path or f"/lib/{id}.pdf", origin=origin, status=status, error=error,
+                     chunker_version=chunker_version, scanned=scanned, n_chunks=n_chunks)
+
+
+def chunk(ord, text, heading_path=None, section=None, page_start=None, page_end=None,
+          page_label_start=None, page_label_end=None, anchor=None):
+    return Chunk(ord=ord, text=text, heading_path=heading_path or [], section=section,
+                 page_start=page_start, page_end=page_end, page_label_start=page_label_start,
+                 page_label_end=page_label_end, anchor=anchor)
+
+
+def unit_vec(i) -> np.ndarray:
+    """768-dim normalised float32 vector, dominated by component i."""
+    v = np.full(768, 0.01, dtype=np.float32)
+    v[i % 768] = 1.0
+    return v / np.linalg.norm(v)
+
+
+def chunk_id_at(store: Store, doc_id: str, ord: int) -> int:
+    return store._conn.execute("SELECT id FROM chunks WHERE doc_id=? AND ord=?", (doc_id, ord)).fetchone()[0]

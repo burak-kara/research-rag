@@ -1,0 +1,226 @@
+"""SQLite store: documents, chunks with vector blobs, and an FTS5 index over chunk text."""
+import json
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from research_rag.chunking import Chunk
+from research_rag.manifest import Entry
+
+DIMS = 768
+_GENERATION = "generation"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, cite_as TEXT NOT NULL, title TEXT NOT NULL,
+    edition TEXT, type TEXT NOT NULL, path TEXT NOT NULL, origin TEXT,
+    status TEXT NOT NULL, error TEXT, chunker_version TEXT NOT NULL,
+    scanned INTEGER NOT NULL, n_chunks INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    ord INTEGER NOT NULL, text TEXT NOT NULL, heading_path TEXT NOT NULL, section TEXT,
+    page_start INTEGER, page_end INTEGER, page_label_start TEXT, page_label_end TEXT,
+    anchor TEXT, token_count INTEGER NOT NULL, vector BLOB NOT NULL,
+    UNIQUE (doc_id, ord)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, heading, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+_DOC_COLS = "id, sha256, cite_as, title, edition, type, path, origin, status, error, chunker_version, scanned, n_chunks"
+_CHUNK_COLS = ("id, doc_id, ord, text, heading_path, section, page_start, page_end, "
+               "page_label_start, page_label_end, anchor, token_count")
+
+
+@dataclass
+class DocRecord:
+    id: str
+    sha256: str
+    cite_as: str
+    title: str
+    edition: str | None
+    type: str
+    path: str
+    origin: str | None
+    status: Literal["indexed", "failed"]
+    error: str | None
+    chunker_version: str
+    scanned: bool
+    n_chunks: int
+
+
+@dataclass
+class ChunkRecord:
+    id: int
+    doc_id: str
+    ord: int
+    text: str
+    heading_path: list[str]
+    section: str | None
+    page_start: int | None
+    page_end: int | None
+    page_label_start: str | None
+    page_label_end: str | None
+    anchor: str | None
+    token_count: int
+
+
+def _doc(row: sqlite3.Row | tuple) -> DocRecord:
+    return DocRecord(*row[:11], scanned=bool(row[11]), n_chunks=row[12])
+
+
+def _chunk(row: tuple) -> ChunkRecord:
+    return ChunkRecord(*row[:4], json.loads(row[4]), *row[5:])
+
+
+def _filters(doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None) -> tuple[str, list]:
+    """WHERE fragment (joined to documents as d) with placeholders only."""
+    clauses, params = [], []
+    for col, values in (("d.id", doc_ids), ("d.type", doc_types)):
+        if values is not None:
+            clauses.append(f"{col} IN ({','.join('?' * len(values))})")
+            params.extend(values)
+    return "".join(f" AND {c}" for c in clauses), params
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # isolation_level=None: transactions are explicit (see _tx).
+        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.executescript(_SCHEMA)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    # meta
+
+    def get_meta(self) -> dict[str, str]:
+        rows = self._conn.execute("SELECT key, value FROM meta WHERE key != ?", (_GENERATION,))
+        return dict(rows.fetchall())
+
+    def set_meta(self, d: dict[str, str]) -> None:
+        with self._tx() as c:
+            c.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                          [(k, v) for k, v in d.items() if k != _GENERATION])
+
+    def generation(self) -> int:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (_GENERATION,)).fetchone()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def _bump(c: sqlite3.Connection) -> None:
+        c.execute("INSERT INTO meta (key, value) VALUES (?, '1') "
+                  "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1", (_GENERATION,))
+
+    # documents
+
+    def docs(self) -> list[DocRecord]:
+        return [_doc(r) for r in self._conn.execute(f"SELECT {_DOC_COLS} FROM documents ORDER BY id")]
+
+    def doc(self, id: str) -> DocRecord | None:
+        row = self._conn.execute(f"SELECT {_DOC_COLS} FROM documents WHERE id = ?", (id,)).fetchone()
+        return _doc(row) if row else None
+
+    @staticmethod
+    def _drop_chunks(c: sqlite3.Connection, doc_id: str) -> None:
+        c.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE doc_id = ?)", (doc_id,))
+        c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+
+    @staticmethod
+    def _upsert_doc(c: sqlite3.Connection, r: DocRecord) -> None:
+        c.execute(f"INSERT OR REPLACE INTO documents ({_DOC_COLS}) VALUES ({','.join('?' * 13)})",
+                  (r.id, r.sha256, r.cite_as, r.title, r.edition, r.type, r.path, r.origin,
+                   r.status, r.error, r.chunker_version, int(r.scanned), r.n_chunks))
+
+    def replace_document(self, rec: DocRecord, chunks: list[tuple[Chunk, np.ndarray, int]]) -> None:
+        with self._tx() as c:
+            self._drop_chunks(c, rec.id)
+            rec.n_chunks = len(chunks)
+            self._upsert_doc(c, rec)
+            for ch, vec, tokens in chunks:
+                cur = c.execute(
+                    "INSERT INTO chunks (doc_id, ord, text, heading_path, section, page_start, page_end, "
+                    "page_label_start, page_label_end, anchor, token_count, vector) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (rec.id, ch.ord, ch.text, json.dumps(ch.heading_path, ensure_ascii=False), ch.section,
+                     ch.page_start, ch.page_end, ch.page_label_start, ch.page_label_end, ch.anchor,
+                     tokens, vec.astype("<f4").tobytes()))
+                heading = " › ".join([rec.cite_as, *ch.heading_path])
+                c.execute("INSERT INTO chunks_fts (rowid, text, heading) VALUES (?, ?, ?)",
+                          (cur.lastrowid, ch.text, heading))
+            self._bump(c)
+
+    def mark_failed(self, entry: Entry, path: str, error: str) -> None:
+        rec = DocRecord(id=entry.id, sha256=entry.sha256, cite_as=entry.cite_as, title=entry.title,
+                        edition=entry.edition, type=entry.type, path=path, origin=entry.origin,
+                        status="failed", error=error, chunker_version="", scanned=False, n_chunks=0)
+        with self._tx() as c:
+            self._drop_chunks(c, entry.id)
+            self._upsert_doc(c, rec)
+            self._bump(c)
+
+    def delete_document(self, id: str) -> None:
+        with self._tx() as c:
+            self._drop_chunks(c, id)
+            c.execute("DELETE FROM documents WHERE id = ?", (id,))
+            self._bump(c)
+
+    def clear(self) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM chunks_fts")
+            c.execute("DELETE FROM chunks")
+            c.execute("DELETE FROM documents")
+            self._bump(c)
+
+    # queries
+
+    def fts_search(self, match: str, k: int, doc_ids: Sequence[str] | None,
+                   doc_types: Sequence[str] | None) -> list[tuple[int, float]]:
+        where, params = _filters(doc_ids, doc_types)
+        sql = ("SELECT chunks_fts.rowid, bm25(chunks_fts) AS score FROM chunks_fts "
+               "JOIN chunks ch ON ch.id = chunks_fts.rowid JOIN documents d ON d.id = ch.doc_id "
+               f"WHERE chunks_fts MATCH ?{where} ORDER BY score LIMIT ?")
+        return [(r[0], r[1]) for r in self._conn.execute(sql, [match, *params, k])]
+
+    def all_vectors(self, doc_ids: Sequence[str] | None,
+                    doc_types: Sequence[str] | None) -> tuple[np.ndarray, np.ndarray]:
+        where, params = _filters(doc_ids, doc_types)
+        rows = self._conn.execute("SELECT ch.id, ch.vector FROM chunks ch JOIN documents d ON d.id = ch.doc_id "
+                                  f"WHERE 1=1{where} ORDER BY ch.id", params).fetchall()
+        ids = np.array([r[0] for r in rows], dtype=np.int64)
+        if not rows:
+            return np.empty((0, DIMS), dtype=np.float32), ids
+        vecs = np.frombuffer(b"".join(r[1] for r in rows), dtype="<f4").reshape(len(rows), -1)
+        return vecs.astype(np.float32), ids
+
+    def chunk(self, id: int) -> ChunkRecord | None:
+        row = self._conn.execute(f"SELECT {_CHUNK_COLS} FROM chunks WHERE id = ?", (id,)).fetchone()
+        return _chunk(row) if row else None
+
+    def neighbours(self, chunk_id: int, before: int, after: int) -> list[ChunkRecord]:
+        rows = self._conn.execute(
+            f"SELECT {_CHUNK_COLS} FROM chunks WHERE doc_id = (SELECT doc_id FROM chunks WHERE id = ?) "
+            "AND ord BETWEEN (SELECT ord FROM chunks WHERE id = ?) - ? "
+            "AND (SELECT ord FROM chunks WHERE id = ?) + ? ORDER BY ord",
+            (chunk_id, chunk_id, before, chunk_id, after))
+        return [_chunk(r) for r in rows]
