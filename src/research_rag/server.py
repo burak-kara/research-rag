@@ -4,12 +4,14 @@ stdout is the protocol channel: nothing here may print to it.
 """
 
 from dataclasses import asdict
+from typing import get_args
 
 from mcp.server.mcpserver import MCPServer
 
 from research_rag.citation import format_citation
 from research_rag.config import Config, load_config
 from research_rag.embed import Embedder, EmbedError, make_embedder
+from research_rag.manifest import DocType, Manifest
 from research_rag.search import Searcher
 from research_rag.store import Store
 
@@ -26,6 +28,9 @@ When answering from it:
 
 def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] | None = None,
                 doc_types: list[str] | None = None) -> dict:
+    valid = get_args(DocType)
+    if unknown := [t for t in doc_types or [] if t not in valid]:
+        return {"results": [], "note": f"Unknown doc_types: {', '.join(unknown)} — valid types: {', '.join(valid)}"}
     try:
         if searcher.is_empty():
             return {"results": [], "note": Searcher.EMPTY_INDEX_MSG}
@@ -44,13 +49,21 @@ def tool_expand(store: Store, chunk_id: int, before: int = 1, after: int = 1) ->
                        for c in store.neighbours(chunk_id, max(before, 0), max(after, 0))]}
 
 
-def tool_list_documents(store: Store, doc_type: str | None = None) -> dict:
-    def note(d):
-        return d.error if d.status == "failed" else "scanned (OCR)" if d.scanned else None
-
-    return {"documents": [{"id": d.id, "cite_as": d.cite_as, "type": d.type, "edition": d.edition,
-                           "status": d.status, "n_chunks": d.n_chunks, "note": note(d)}
-                          for d in store.docs() if doc_type is None or d.type == doc_type]}
+def tool_list_documents(cfg: Config, store: Store, doc_type: str | None = None) -> dict:
+    """The manifest's documents with their index status; entries not yet indexed are "pending"."""
+    docs = []
+    for e in Manifest.load(cfg).entries:
+        if doc_type is not None and e.type != doc_type:
+            continue
+        rec = store.doc(e.id)
+        if rec is None:
+            status, n_chunks, note = "pending", 0, "not indexed"
+        else:
+            status, n_chunks = rec.status, rec.n_chunks
+            note = rec.error if rec.status == "failed" else "scanned (OCR)" if rec.scanned else None
+        docs.append({"id": e.id, "cite_as": e.cite_as, "type": e.type, "edition": e.edition,
+                     "status": status, "n_chunks": n_chunks, "note": note})
+    return {"documents": docs}
 
 
 def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | None = None) -> MCPServer:
@@ -71,8 +84,8 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
 
     @server.tool()
     def list_documents(doc_type: str | None = None) -> dict:
-        """List indexed and failed documents, optionally filtered by type."""
-        return tool_list_documents(store, doc_type)
+        """List the library's documents with their index status, optionally filtered by type."""
+        return tool_list_documents(cfg, store, doc_type)
 
     return server
 
