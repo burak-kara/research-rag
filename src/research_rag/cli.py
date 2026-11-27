@@ -5,7 +5,10 @@ import sys
 from typing import get_args
 
 from research_rag.config import load_config
+from research_rag.embed import EmbedError, make_embedder
+from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, UnsupportedType, add, scan
+from research_rag.store import Store
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
@@ -32,6 +35,40 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_index(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    store = Store(cfg.index_path)
+    try:
+        report = run_index(cfg, store, make_embedder(cfg), full=args.full, only=args.only, progress=print)
+    except EmbedError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    if report.full_rebuild_reason:
+        print(f"full rebuild: {report.full_rebuild_reason}")
+    for id in report.removed:
+        print(f"removed {id}")
+    print(f"indexed: {len(report.indexed)}, skipped: {len(report.skipped)}, "
+          f"failed: {len(report.failed)}, removed: {len(report.removed)}")
+    return 3 if report.failed else 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    store = Store(cfg.index_path)
+    try:
+        rows = status_rows(cfg, store)
+    finally:
+        store.close()
+    for id, type_, status, n_chunks, note in rows:
+        print(f"{id}\t{type_}\t{status}\t{n_chunks}\t{note}".rstrip("\t"))
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="research-rag", description="Local RAG over a research document library")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -49,6 +86,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--cite-as", dest="cite_as")
     p_add.add_argument("--origin")
     p_add.set_defaults(func=_cmd_add)
+
+    p_index = sub.add_parser("index", help="index new and changed documents")
+    p_index.add_argument("--full", action="store_true", help="re-index every document")
+    p_index.add_argument("--only", metavar="ID", help="index just this document id")
+    p_index.set_defaults(func=_cmd_index)
+
+    p_status = sub.add_parser("status", help="show per-document index status")
+    p_status.set_defaults(func=_cmd_status)
     return parser
 
 
