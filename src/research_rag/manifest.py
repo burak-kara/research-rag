@@ -25,6 +25,10 @@ class UnsupportedType(ValueError):
     pass
 
 
+class OutsideLibrary(ValueError):
+    pass
+
+
 @dataclass
 class Entry:
     id: str
@@ -187,6 +191,10 @@ def _free_name(dest_dir: Path, name: str, sha: str) -> Path:
 def add(cfg: Config, source: str, *, into: str = "papers", type: DocType | None = None,
         title: str | None = None, edition: str | None = None, cite_as: str | None = None,
         origin: str | None = None, transport: httpx.BaseTransport | None = None) -> tuple[Entry, bool]:
+    lib = cfg.library_dir.resolve()
+    dest_dir = (lib / into).resolve()
+    if not dest_dir.is_relative_to(lib):
+        raise OutsideLibrary(f"--into must stay inside {cfg.library_dir}: {into}")
     with tempfile.TemporaryDirectory() as tmp:
         if source.startswith(("http://", "https://")):
             src, content_type = _download(source, Path(tmp), transport)
@@ -194,6 +202,8 @@ def add(cfg: Config, source: str, *, into: str = "papers", type: DocType | None 
             type = type or content_type
         else:
             src, content_type = Path(source), None
+            if not src.is_file():
+                raise FileNotFoundError(f"no such file: {source}")
         if type is None:
             type = infer_type(src.name)
         elif type not in get_args(DocType):
@@ -206,12 +216,11 @@ def add(cfg: Config, source: str, *, into: str = "papers", type: DocType | None 
         if existing := m.by_sha(sha):
             return existing, False
 
-        dest_dir = cfg.library_dir / into
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = _free_name(dest_dir, src.name, sha)
         shutil.copyfile(src, dest)
 
-    rel = dest.relative_to(cfg.library_dir).as_posix()
+    rel = dest.relative_to(lib).as_posix()
     entry = _new_entry(m, rel, sha, type, title, edition, cite_as, origin)
     m.entries.append(entry)
     m.save()

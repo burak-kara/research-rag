@@ -97,3 +97,38 @@ def test_scan_dry_run_does_not_write(cfg):
     assert not (cfg.library_dir / "manifest.json").exists()
     assert len(scan(cfg).added) == 1
     assert len(Manifest.load(cfg).entries) == 1
+
+
+def test_cli_add_missing_path_is_one_line_exit_1(cfg, tmp_path, capsys):
+    assert cli.main(["add", str(tmp_path / "nope.pdf")]) == 1
+    err = capsys.readouterr().err
+    assert err == f"error: no such file: {tmp_path / 'nope.pdf'}\n"
+
+
+def test_cli_add_http_error_is_one_line_exit_1(cfg, capsys, monkeypatch):
+    import functools
+
+    from research_rag import manifest
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(404))
+    monkeypatch.setattr(cli, "add", functools.partial(manifest.add, transport=transport))
+    assert cli.main(["add", "https://example.org/missing.pdf"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "404 Not Found" in err and err.count("\n") == 1
+    assert Manifest.load(cfg).entries == []
+
+
+@pytest.mark.parametrize("into", ["../outside", "papers/../../outside", "ABSOLUTE"])
+def test_cli_add_into_outside_library_is_rejected(cfg, tmp_path, capsys, into):
+    into = str(tmp_path / "outside") if into == "ABSOLUTE" else into
+    src = tmp_path / "incoming" / "p.pdf"; src.parent.mkdir(); src.write_bytes(b"%PDF p")
+    assert cli.main(["add", str(src), "--into", into]) == 2
+    err = capsys.readouterr().err
+    assert err == f"error: --into must stay inside {cfg.library_dir}: {into}\n"
+    assert not (tmp_path / "outside").exists() and Manifest.load(cfg).entries == []
+
+
+def test_add_into_is_normalised(cfg, tmp_path):
+    src = tmp_path / "p.pdf"; src.write_bytes(b"%PDF p")
+    entry, _ = add(cfg, str(src), into="papers/../specs")
+    assert entry.path == "specs/p.pdf" and (cfg.library_dir / "specs" / "p.pdf").is_file()

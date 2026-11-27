@@ -4,13 +4,14 @@ import argparse
 import sys
 from typing import get_args
 
+import httpx
 import yaml
 
 from research_rag.config import ConfigError, load_config
 from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.indexer import run_index, status_rows
-from research_rag.manifest import DocType, UnsupportedType, add, scan
+from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
 from research_rag.search import Searcher
 from research_rag.store import Store
 
@@ -32,9 +33,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
     try:
         entry, new = add(load_config(), args.source, into=args.into, type=args.type, title=args.title,
                          edition=args.edition, cite_as=args.cite_as, origin=args.origin)
-    except UnsupportedType as exc:
+    except (UnsupportedType, OutsideLibrary) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except (OSError, httpx.HTTPError) as exc:
+        lines = str(exc).splitlines()  # httpx status errors add a second "more information" line
+        print(f"error: {lines[0] if lines else type(exc).__name__}", file=sys.stderr)
+        return 1
     print(f"{'added' if new else 'exists'} {entry.id}")
     return 0
 
