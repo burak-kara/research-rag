@@ -5,7 +5,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup, Tag
 
 from research_rag.blocks import Block, ParsedDoc, docling_items_to_blocks
-from research_rag.docling_converter import get_converter
+from research_rag.docling_converter import checked_document, get_converter
 
 
 def _norm(text: str) -> str:
@@ -46,6 +46,6 @@ def _assign_anchors(blocks: list[Block], headings: list[tuple[str, str | None]])
 
 
 def parse_html(path: Path) -> ParsedDoc:
-    doc = get_converter().convert(path).document
+    doc = checked_document(get_converter().convert(path))
     blocks = _assign_anchors(docling_items_to_blocks(doc), _heading_anchors(path))
     return ParsedDoc(blocks=blocks)

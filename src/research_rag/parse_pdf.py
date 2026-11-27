@@ -4,7 +4,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from research_rag.blocks import ParsedDoc, docling_items_to_blocks
-from research_rag.docling_converter import get_converter
+from research_rag.docling_converter import checked_document, get_converter
 
 _SCAN_PROBE_PAGES = 5
 _SCAN_MIN_CHARS = 50
@@ -24,7 +24,7 @@ def _is_scanned(reader: PdfReader) -> bool:
 
 def parse_pdf(path: Path) -> ParsedDoc:
     reader = PdfReader(path)
-    doc = get_converter().convert(path).document
+    doc = checked_document(get_converter().convert(path))
     return ParsedDoc(
         blocks=docling_items_to_blocks(doc),
         page_labels=_page_labels(reader),

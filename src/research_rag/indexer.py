@@ -20,6 +20,7 @@ from research_rag.store import DocRecord, Store
 MAX_RESPLIT_ROUNDS = 5
 _RESPLIT_RESERVE = 64  # tokens left for the prefix, as in the chunker
 _OVER_CAP_ERROR = "chunk exceeds token cap after re-splitting"
+_NO_TEXT_ERROR = "no extractable text"
 
 Parser = Callable[[Path], ParsedDoc]
 DEFAULT_PARSERS: dict[str, Parser] = {
@@ -43,6 +44,10 @@ class _OverCap(Exception):
     pass
 
 
+class _NoText(Exception):
+    pass
+
+
 def _embed_chunk(cfg: Config, embedder: Embedder, entry: Entry, chunk: Chunk,
                  round: int = 0) -> list[tuple[Chunk, np.ndarray, int]]:
     """Embed a chunk, re-splitting it (bounded) until every piece fits under the cap."""
@@ -61,8 +66,10 @@ def _index_document(cfg: Config, store: Store, embedder: Embedder, entry: Entry,
     if not path.is_file():
         raise FileNotFoundError(f"file missing: {path}")
     parsed = parser(path)
-    items = [item for c in chunk_document(parsed, cfg.target_tokens, cfg.cap_tokens)
-             for item in _embed_chunk(cfg, embedder, entry, c)]
+    chunks = chunk_document(parsed, cfg.target_tokens, cfg.cap_tokens)
+    if not chunks:
+        raise _NoText
+    items = [item for c in chunks for item in _embed_chunk(cfg, embedder, entry, c)]
     items = [(replace(c, ord=i), vec, n) for i, (c, vec, n) in enumerate(items)]
     store.replace_document(
         DocRecord(id=entry.id, sha256=entry.sha256, cite_as=entry.cite_as, title=entry.title,
@@ -118,6 +125,8 @@ def run_index(cfg: Config, store: Store, embedder: Embedder, *, full: bool = Fal
             raise
         except _OverCap:
             error = _OVER_CAP_ERROR
+        except _NoText:
+            error = _NO_TEXT_ERROR
         except Exception as e:  # noqa: BLE001 - any parse/chunk failure is recorded per document
             error = f"{type(e).__name__}: {e}"
         else:

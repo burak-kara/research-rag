@@ -186,3 +186,45 @@ def test_cli_index_and_status(cfg, monkeypatch, capsys, two_docs):
     assert f"indexed {two_docs[0]} (" in out and "indexed: 2" in out
     assert cli.main(["status"]) == 0
     assert "indexed" in capsys.readouterr().out
+
+
+class _PartialConverter:
+    """Docling stand-in whose conversion only partly succeeds."""
+
+    def convert(self, path):
+        from types import SimpleNamespace
+
+        from docling.datamodel.base_models import ConversionStatus
+
+        errors = [SimpleNamespace(error_message="page 2: layout model failed"),
+                  SimpleNamespace(error_message="page 3: table\nstructure failed")]
+        return SimpleNamespace(status=ConversionStatus.PARTIAL_SUCCESS, errors=errors, document=None)
+
+
+def test_docling_partial_success_fails_document_with_reason(cfg, store, fake_embedder, monkeypatch):
+    from fixtures.make_pdf import make_spec_pdf
+
+    import research_rag.parse_html
+    import research_rag.parse_pdf
+
+    monkeypatch.setattr(research_rag.parse_pdf, "get_converter", _PartialConverter)
+    monkeypatch.setattr(research_rag.parse_html, "get_converter", _PartialConverter)
+    src = cfg.home / "incoming"
+    src.mkdir()
+    make_spec_pdf(src / "spec.pdf")
+    (src / "page.html").write_text("<html><body><h1>T</h1><p>text</p></body></html>")
+    pdf, _ = add(cfg, str(src / "spec.pdf"), into="papers", cite_as="Spec PDF")
+    html, _ = add(cfg, str(src / "page.html"), into="specs", cite_as="Spec HTML")
+    r = run_index(cfg, store, fake_embedder)
+    for id in (pdf.id, html.id):
+        error = store.doc(id).error
+        assert store.doc(id).status == "failed" and r.failed[id] == error
+        assert "partial_success" in error and "page 2: layout model failed" in error
+        assert "page 3: table structure failed" in error and "\n" not in error
+
+
+def test_zero_chunk_document_is_failed(cfg, store, fake_embedder, two_docs):
+    r = run_index(cfg, store, fake_embedder, parsers={**FAKE_PARSERS, "paper": lambda path: ParsedDoc([])})
+    assert r.failed == {two_docs[0]: "no extractable text"}
+    assert store.doc(two_docs[0]).status == "failed" and store.doc(two_docs[0]).error == "no extractable text"
+    assert r.indexed == [two_docs[1]]
