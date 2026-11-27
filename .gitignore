@@ -1,0 +1,81 @@
+### macOS ###
+.DS_Store
+.AppleDouble
+.LSOverride
+
+### Python ###
+__pycache__/
+
+# Editors and OS
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# AI assistants – local overrides only
+.claude/**.local.**
+.playwright*/
+.superpowers/
+.remember/
+.cursor
+
+# Keys and certificates (secrets are file-mounted, never committed)
+*.pem
+*.key
+
+# Media output: segments, init segments and video files
+*.mp4
+*.m4s
+*.m4a
+*.m4v
+*.cmfv
+*.cmfa
+*.cmft
+*.m2ts
+*.mkv
+*.mov
+*.webm
+*.y4m
+*.h264
+*.264
+*.aac
+
+# Spike code lives only on the branch spike/p0.5; never commit its local leftovers here
+/spike/
+
+# Player test output
+tests/acceptance/out/
+test-results/
+playwright-report/
+
+# Other
+
+### Rust ###
+**/*.rs.bk
+Cargo.lock.bak
+
+# ruff
+.ruff_cache/
+
+# Dependencies and build output
+node_modules/
+dist/
+target/
+build/
+
+# Compose service tokens (deploy/compose/init-secrets.sh)
+deploy/compose/secrets/
+
+# Real-content clip for load checks (deploy/compose/fetch-media.sh)
+deploy/compose/media/
+
+# Environment files
+.env
+.env.*
+!.env.example
+# Derived search index (rebuild with `research-rag index`)
+index/
+
+# Python virtualenv
+.venv/
