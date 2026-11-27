@@ -151,3 +151,18 @@ def test_cli_eval_bad_entry_exits_2(cfg, capsys):
     _write_questions(cfg, "questions:\n  - {q: x, section: null, source: seed}\n")
     assert cli.main(["eval"]) == 2
     assert "missing field 'doc_id'" in capsys.readouterr().err
+
+
+def test_cli_eval_reports_embedding_config_mismatch(cfg, monkeypatch, capsys):
+    from conftest import chunk, doc_rec
+    from research_rag.store import Store
+
+    store = Store(cfg.index_path)
+    store.replace_document(doc_rec("d"), [(chunk(0, "alpha"), FakeEmbedder().embed("x")[0], 5)])
+    store.set_meta({**FakeEmbedder().fingerprint(), "model_digest": "stale"})
+    store.close()
+    monkeypatch.setattr(cli, "make_embedder", lambda c: FakeEmbedder())
+    _write_questions(cfg, "questions:\n  - {q: alpha, doc_id: d, section: null, source: seed}\n")
+    assert cli.main(["eval"]) == 1
+    err = capsys.readouterr().err
+    assert err.strip() == "Index built with a different embedding config (model_digest: stale ≠ fake) — run: research-rag index"

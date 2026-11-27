@@ -6,11 +6,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from research_rag.citation import format_citation
-from research_rag.embed import Embedder, format_query
+from research_rag.embed import Embedder, EmbedError, format_query
 from research_rag.store import Store
 
 RRF_K = 60
 TOP_N = 50
+MAX_K = TOP_N
+# Index metadata the query path depends on (the chunker version and doc prefix do not affect it).
+QUERY_META_KEYS = ("model", "model_digest", "dims", "query_prefix")
 
 _EDGE_PUNCT = re.compile(r"^[^\w\-.]+|[^\w\-.]+$")
 _RUNS = re.compile(r"[^\W_]+")
@@ -26,10 +29,15 @@ def build_fts_query(q: str) -> str | None:
     return " OR ".join(terms) or None
 
 
+class IndexMismatch(EmbedError):
+    """The index was built with an embedding config the query path cannot use."""
+
+
 @dataclass
 class Hit:
     chunk_id: int
     doc_id: str
+    title: str
     cite_as: str
     doc_type: str
     section: str | None
@@ -47,17 +55,35 @@ class Searcher:
     def __init__(self, store: Store, embedder: Embedder):
         self._store = store
         self._embedder = embedder
-        self._generation: int | None = None
-        self._matrix = np.empty((0, 0), dtype=np.float32)
-        self._ids = np.empty(0, dtype=np.int64)
+        # (generation, matrix, ids), swapped in one assignment so readers never see a mix
+        self._cache: tuple[int, np.ndarray, np.ndarray] | None = None
+        self._checked_generation: int | None = None  # generation whose metadata matched
 
     def _vectors(self) -> tuple[np.ndarray, np.ndarray]:
         """Unfiltered vector matrix, reloaded when the store generation changes."""
         gen = self._store.generation()
-        if gen != self._generation:
-            self._matrix, self._ids = self._store.all_vectors(None, None)
-            self._generation = gen
-        return self._matrix, self._ids
+        cache = self._cache
+        if cache is None or cache[0] != gen:
+            cache = (gen, *self._store.all_vectors(None, None))
+            self._cache = cache
+        return cache[1], cache[2]
+
+    def _check_config(self) -> None:
+        """Raise IndexMismatch if the index was embedded with a config the query path cannot use.
+
+        Checked on the first search and again whenever the store generation changes.
+        """
+        gen = self._store.generation()
+        if gen == self._checked_generation:
+            return
+        current = self._embedder.fingerprint()
+        stored = self._store.get_meta()
+        diffs = [f"{k}: {stored[k]} ≠ {current.get(k)}" for k in QUERY_META_KEYS
+                 if k in stored and stored[k] != current.get(k)]
+        if diffs:
+            raise IndexMismatch(f"Index built with a different embedding config ({'; '.join(diffs)}) "
+                                "— run: research-rag index")
+        self._checked_generation = gen
 
     def is_empty(self) -> bool:
         return len(self._vectors()[1]) == 0
@@ -66,6 +92,8 @@ class Searcher:
                doc_types: list[str] | None = None) -> list[Hit]:
         if not query.strip():
             return []
+        k = max(1, min(k, MAX_K))
+        self._check_config()
         qvec, _ = self._embedder.embed(format_query(query))
         if doc_ids is None and doc_types is None:
             matrix, ids = self._vectors()
@@ -99,7 +127,7 @@ class Searcher:
             doc = docs[ch.doc_id]
             if doc is None:
                 continue
-            hits.append(Hit(chunk_id=cid, doc_id=doc.id, cite_as=doc.cite_as, doc_type=doc.type,
+            hits.append(Hit(chunk_id=cid, doc_id=doc.id, title=doc.title, cite_as=doc.cite_as, doc_type=doc.type,
                             section=ch.section, heading_path=ch.heading_path, text=ch.text,
                             citation=format_citation(doc, ch), score=fused[cid], page=ch.page_start,
                             path=doc.path))

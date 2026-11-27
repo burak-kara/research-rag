@@ -85,3 +85,67 @@ def test_non_ascii_query_matches_via_fts(indexed_store, fake_embedder):
     indexed_store.replace_document(doc_rec("nv"), [(chunk(0, "a naive approach"), unit_vec(9), 5)])
     # FTS only: the random query vector cannot be what ranks this chunk first (phrase match gives 1/61 + vector).
     assert "nv" in {h.doc_id for h in Searcher(indexed_store, fake_embedder).search("naïve", k=1)}
+
+
+class CountingEmbedder:
+    """FakeEmbedder wrapper that counts fingerprint() calls."""
+
+    def __init__(self, inner, fingerprint=None):
+        self.inner, self.calls, self._fp = inner, 0, fingerprint
+
+    def embed(self, text):
+        return self.inner.embed(text)
+
+    def fingerprint(self):
+        self.calls += 1
+        return self._fp or self.inner.fingerprint()
+
+
+def test_search_rejects_index_built_with_other_embedding_config(indexed_store, fake_embedder):
+    from research_rag.search import IndexMismatch
+
+    indexed_store.set_meta({**fake_embedder.fingerprint(), "model": "other-model", "chunker_version": "1"})
+    s = Searcher(indexed_store, fake_embedder)
+    with pytest.raises(IndexMismatch) as exc:
+        s.search("tfdt")
+    assert str(exc.value) == ("Index built with a different embedding config "
+                              "(model: other-model ≠ fake) — run: research-rag index")
+    with pytest.raises(IndexMismatch):  # filtered path is guarded too
+        s.search("tfdt", doc_ids=["iso"])
+
+
+def test_search_config_check_ignores_chunker_version_and_runs_once_per_generation(indexed_store, fake_embedder):
+    indexed_store.set_meta({**fake_embedder.fingerprint(), "chunker_version": "old"})
+    emb = CountingEmbedder(fake_embedder)
+    s = Searcher(indexed_store, emb)
+    assert s.search("tfdt") and s.search("tfdt", doc_types=["spec-pdf"])
+    assert emb.calls == 1
+    indexed_store.replace_document(doc_rec("new"), [(chunk(0, "brand new"), unit_vec(7), 5)])
+    s.search("tfdt")
+    assert emb.calls == 2
+
+
+def test_failed_fingerprint_is_not_cached(indexed_store, fake_embedder):
+    from conftest import DownEmbedder
+    from research_rag.embed import EmbedError
+
+    indexed_store.set_meta(fake_embedder.fingerprint())
+    s = Searcher(indexed_store, DownEmbedder())
+    with pytest.raises(EmbedError):
+        s.search("tfdt")
+    s._embedder = fake_embedder
+    assert s.search("tfdt")
+
+
+@pytest.mark.parametrize("k,n", [(-1, 1), (0, 1), (1, 1), (1000, 50)])
+def test_k_is_clamped(tmp_path, fake_embedder, k, n):
+    # 60 FTS matches + 60 vectors fuse to 60 candidates; k is clamped to 1..50
+    store = Store(tmp_path / "k.sqlite")
+    store.replace_document(doc_rec("many"), [(chunk(i, f"zzk item {i}"), unit_vec(i), 5) for i in range(60)])
+    assert len(Searcher(store, fake_embedder).search("zzk", k=k)) == n
+
+
+def test_hit_carries_document_title(indexed_store, fake_embedder):
+    indexed_store.replace_document(doc_rec("t", title="A Titled Paper"), [(chunk(0, "zzqtitle"), unit_vec(9), 5)])
+    h = Searcher(indexed_store, fake_embedder).search("zzqtitle")[0]
+    assert (h.doc_id, h.title) == ("t", "A Titled Paper")

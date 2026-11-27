@@ -54,3 +54,10 @@ def test_server_import_does_not_load_docling():
 def test_server_registers_three_tools(cfg, indexed_store, fake_embedder):
     srv = build_server(cfg, indexed_store, fake_embedder)
     assert {t.name for t in asyncio.run(srv.list_tools())} == {"search", "expand", "list_documents"}
+
+
+def test_search_tool_reports_embedding_config_mismatch(indexed_store, fake_embedder):
+    indexed_store.set_meta({**fake_embedder.fingerprint(), "dims": "512"})
+    out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt")
+    assert out == {"results": [], "note": "Index built with a different embedding config "
+                                          "(dims: 512 ≠ 768) — run: research-rag index"}
