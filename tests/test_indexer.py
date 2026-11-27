@@ -82,6 +82,22 @@ def test_fingerprint_change_forces_full_rebuild(cfg, store, fake_embedder, two_d
     assert "dims" in r.full_rebuild_reason and sorted(r.indexed) == two_docs
 
 
+def test_only_with_changed_fingerprint_rebuilds_everything(cfg, store, fake_embedder, two_docs):
+    run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    r = run_index(cfg, store, FakeEmbedder(dims_tag="512"), only=two_docs[1], parsers=FAKE_PARSERS)
+    assert "dims" in r.full_rebuild_reason and sorted(r.indexed) == two_docs
+    assert store.get_meta()["dims"] == "512"
+
+
+def test_chunker_version_change_forces_rebuild_once(cfg, store, fake_embedder, two_docs, monkeypatch):
+    run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    monkeypatch.setattr("research_rag.indexer.CHUNKER_VERSION", "999")
+    r = run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    assert "chunker_version" in r.full_rebuild_reason and sorted(r.indexed) == two_docs
+    again = run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    assert again.full_rebuild_reason is None and sorted(again.skipped) == two_docs and again.indexed == []
+
+
 def test_over_cap_chunk_is_resplit(cfg, store, two_docs):
     emb = FakeEmbedder(token_count=lambda text: 2000 if len(text) > 400 else 100)
     run_index(cfg, store, emb, parsers=dict.fromkeys(["paper", "spec-pdf", "spec-html", "ietf-draft"], long_doc_parser))
@@ -146,6 +162,7 @@ def test_embed_error_aborts_run(cfg, store, two_docs):
     emb.embed = lambda text: (_ for _ in ()).throw(EmbedError("down"))
     with pytest.raises(EmbedError):
         run_index(cfg, store, emb, parsers=FAKE_PARSERS)
+    assert [d for d in store.docs() if d.status == "failed"] == []
 
 
 def test_status_rows(cfg, store, fake_embedder, two_docs):
