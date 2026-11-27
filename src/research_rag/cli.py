@@ -6,8 +6,10 @@ from typing import get_args
 
 from research_rag.config import load_config
 from research_rag.embed import EmbedError, make_embedder
+from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, UnsupportedType, add, scan
+from research_rag.search import Searcher
 from research_rag.store import Store
 
 
@@ -69,6 +71,28 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    questions = load_questions(cfg.home / "eval" / "questions.yaml")
+    if not questions:
+        print("no questions in eval/questions.yaml")
+        return 0
+    store = Store(cfg.index_path)
+    try:
+        result = run_eval(Searcher(store, make_embedder(cfg)), questions, k=args.k)
+    except EmbedError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    print(f"questions: {result.n} (k={args.k})")
+    print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
+    print(f"section recall: {result.section_recall:.3f} (bar {SECTION_BAR:.2f})")
+    for q, doc_ids in result.misses:
+        print(f"miss: {q}\n  top: {', '.join(doc_ids) or '(no hits)'}")
+    return 0 if result.passed else 4
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="research-rag", description="Local RAG over a research document library")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -94,6 +118,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="show per-document index status")
     p_status.set_defaults(func=_cmd_status)
+
+    p_eval = sub.add_parser("eval", help="run eval/questions.yaml and report recall@k")
+    p_eval.add_argument("--k", type=int, default=8)
+    p_eval.set_defaults(func=_cmd_eval)
     return parser
 
 
