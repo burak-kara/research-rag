@@ -61,6 +61,7 @@ class HeadingState:
     last_numbered: int = 0  # depth of the last numbered heading
     roman: str | None = None  # last depth-1 heading if roman ("II"), else None
     letter: str | None = None  # last subsection letter under that roman section
+    annex: str | None = None  # last bare annex letter ("B"), while no roman section is active
 
 
 def _is_subsection_letter(section: str, state: HeadingState) -> bool:
@@ -80,7 +81,8 @@ def classify_heading(text: str, state: HeadingState) -> tuple[str | None, int, H
     Numbered headings take their section depth; unnumbered ones sit one level
     below the last numbered heading (1 if none) and leave the state unchanged.
     A bare letter ("A. Streaming") is a subsection of the active roman section
-    ("II" -> "II.A"), otherwise an annex-style top-level section.
+    ("II" -> "II.A"), otherwise an annex-style top-level section; a roman-looking
+    letter that is next after the previous bare annex ("B" -> "C") stays an annex.
     """
     section, depth = parse_section_number(text)
     if not depth:
@@ -88,9 +90,11 @@ def classify_heading(text: str, state: HeadingState) -> tuple[str | None, int, H
     if depth == 1:
         if _is_subsection_letter(section, state):
             return f"{state.roman}.{section}", 2, HeadingState(2, state.roman, section)
-        roman = section if _ROMAN_SECTION_RE.fullmatch(section) else None
-        return section, 1, HeadingState(1, roman)
-    return section, depth, HeadingState(depth, state.roman, state.letter)
+        next_annex = state.roman is None and state.annex is not None and section == chr(ord(state.annex) + 1)
+        roman = section if _ROMAN_SECTION_RE.fullmatch(section) and not next_annex else None
+        annex = section if roman is None and re.fullmatch(r"[A-Z]", section) else None
+        return section, 1, HeadingState(1, roman, annex=annex)
+    return section, depth, HeadingState(depth, state.roman, state.letter, state.annex)
 
 
 _FURNITURE_RES = [

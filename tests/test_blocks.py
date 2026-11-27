@@ -72,3 +72,13 @@ def test_roman_letter_out_of_sequence_is_roman():
 def test_letter_i_after_h_is_subsection():
     heads = ["IV. Eval"] + [f"{c}. t" for c in "ABCDEFGHI"]
     assert _classify(heads)[-1] == ("IV.I", 2)
+
+
+def test_roman_looking_letter_continues_annex_sequence():
+    got = _classify(["1. Intro", "2. Body", "A. Refs", "B. Notes", "C. Changes", "D. Examples", "E. Index"])
+    assert got == [("1", 1), ("2", 1), ("A", 1), ("B", 1), ("C", 1), ("D", 1), ("E", 1)]
+
+
+def test_annex_sequence_survives_annex_subsections():
+    got = _classify(["2. Body", "A. Refs", "B. Notes", "B.1 Detail", "C. Changes", "D. Examples"])
+    assert got == [("2", 1), ("A", 1), ("B", 1), ("B.1", 2), ("C", 1), ("D", 1)]
