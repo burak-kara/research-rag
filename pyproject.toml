@@ -27,6 +27,12 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 markers = ["slow: runs Docling models"]
+# Third-party Docling deprecation noise (not raised by research-rag code).
+filterwarnings = [
+    "ignore:`force_full_page_ocr` is deprecated:DeprecationWarning",
+    "ignore:This field is deprecated:DeprecationWarning:docling",
+    "ignore:deprecated:DeprecationWarning:docling",
+]
 
 [dependency-groups]
 dev = [
