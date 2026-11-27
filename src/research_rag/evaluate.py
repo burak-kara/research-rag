@@ -30,10 +30,44 @@ class EvalResult:
         return self.doc_recall >= DOC_BAR and self.section_recall >= SECTION_BAR
 
 
+class QuestionsError(ValueError):
+    """Malformed eval/questions.yaml."""
+
+
+def _parse_question(i: int, entry: object) -> Question:
+    where = f"question {i}"
+    if not isinstance(entry, dict):
+        raise QuestionsError(f"{where}: must be a mapping")
+    for field in ("q", "doc_id", "source"):
+        if field not in entry:
+            raise QuestionsError(f"{where}: missing field '{field}'")
+    for field in ("q", "doc_id"):
+        if not isinstance(entry[field], str):
+            raise QuestionsError(f"{where}: {field} must be a string, got {entry[field]!r}")
+    if entry["source"] not in ("seed", "user"):
+        raise QuestionsError(f"{where}: source must be 'seed' or 'user', got {entry['source']!r}")
+    section = entry.get("section")
+    if isinstance(section, float):
+        raise QuestionsError(f'{where}: section must be a quoted string (e.g. "8.10"), got {section}')
+    if isinstance(section, int) and not isinstance(section, bool):
+        section = str(section)
+    elif section is not None and not isinstance(section, str):
+        raise QuestionsError(f"{where}: section must be a quoted string or null, got {section!r}")
+    return Question(q=entry["q"], doc_id=entry["doc_id"], section=section, source=entry["source"])
+
+
 def load_questions(path: Path) -> list[Question]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return [Question(q=e["q"], doc_id=e["doc_id"], section=e.get("section"), source=e["source"])
-            for e in data.get("questions") or []]
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if data is None:
+        return []
+    if not isinstance(data, dict):
+        raise QuestionsError("top level must be a mapping with a 'questions' list")
+    entries = data.get("questions")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise QuestionsError("'questions' must be a list")
+    return [_parse_question(i, e) for i, e in enumerate(entries, start=1)]
 
 
 def _section_matches(hit_section: str | None, expected: str) -> bool:

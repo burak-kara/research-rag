@@ -4,6 +4,8 @@ import argparse
 import sys
 from typing import get_args
 
+import yaml
+
 from research_rag.config import load_config
 from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
@@ -73,7 +75,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config()
-    questions = load_questions(cfg.home / "eval" / "questions.yaml")
+    try:
+        questions = load_questions(cfg.home / "eval" / "questions.yaml")
+    except (ValueError, yaml.YAMLError, OSError) as exc:
+        print(f"error: eval/questions.yaml: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 2
     if not questions:
         print("no questions in eval/questions.yaml")
         return 0

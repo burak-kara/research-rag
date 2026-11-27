@@ -109,3 +109,45 @@ def test_cli_eval_pass_and_fail_exit_codes(cfg, monkeypatch, capsys):
         "questions:\n  - {q: alpha, doc_id: nope, section: '1', source: seed}\n")
     assert cli.main(["eval", "--k", "2"]) == 4
     assert "alpha" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body, needle", [
+    ("questions:\n  - {doc_id: d, section: null, source: seed}\n", "question 1: missing field 'q'"),
+    ("questions:\n  - {q: x, section: null, source: seed}\n", "question 1: missing field 'doc_id'"),
+    ("questions:\n  - {q: x, doc_id: d, section: null}\n", "question 1: missing field 'source'"),
+    ("questions:\n  - {q: x, doc_id: d, section: null, source: bot}\n", "question 1: source must be"),
+    ("questions:\n  - {q: x, doc_id: 5, section: null, source: seed}\n", "question 1: doc_id must be a string"),
+    ("questions:\n  - {q: a, doc_id: d, section: null, source: seed}\n  - {q: x, doc_id: d, section: 8.1, source: seed}\n",
+     'question 2: section must be a quoted string (e.g. "8.10"), got 8.1'),
+    ("- just a list\n", "top level must be a mapping"),
+    ("questions: nope\n", "'questions' must be a list"),
+    ("questions:\n  - plain string\n", "question 1: must be a mapping"),
+])
+def test_load_questions_rejects_malformed(tmp_path, body, needle):
+    from research_rag.evaluate import QuestionsError
+
+    p = tmp_path / "q.yaml"
+    p.write_text(body)
+    with pytest.raises(QuestionsError, match=needle.replace("(", r"\(").replace(")", r"\)")):
+        load_questions(p)
+
+
+def test_int_section_is_coerced(tmp_path):
+    p = tmp_path / "q.yaml"
+    p.write_text("questions:\n  - {q: x, doc_id: d, section: 4, source: seed}\n")
+    assert load_questions(p)[0].section == "4"
+
+
+@pytest.mark.parametrize("body", ["questions: [unclosed\n", None])
+def test_cli_eval_bad_file_exits_2(cfg, capsys, body):
+    if body is not None:
+        _write_questions(cfg, body)
+    assert cli.main(["eval"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and len(err.strip().splitlines()) == 1
+
+
+def test_cli_eval_bad_entry_exits_2(cfg, capsys):
+    _write_questions(cfg, "questions:\n  - {q: x, section: null, source: seed}\n")
+    assert cli.main(["eval"]) == 2
+    assert "missing field 'doc_id'" in capsys.readouterr().err
