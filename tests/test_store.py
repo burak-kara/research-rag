@@ -133,12 +133,12 @@ def test_writes_stamp_indexed_at_in_utc(store, monkeypatch):
     store.replace_document(doc_rec("a"), [(chunk(0, "alpha"), unit_vec(0), 1)])
     stamp = datetime.fromisoformat(store.doc("a").indexed_at)
     assert stamp.utcoffset() == timedelta(0) and abs(datetime.now(stamp.tzinfo) - stamp) < timedelta(minutes=1)
-    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
+    monkeypatch.setattr("research_rag.store._now", lambda: "2099-01-01T00:00:00+00:00")
     e = Entry(id="b", path="papers/b.pdf", sha256="s", title="B", cite_as="B", type="paper",
               edition=None, origin=None, added="2026-01-01")
     store.mark_failed(e, "/abs/b.pdf", "boom")
-    assert store.doc("b").indexed_at == "2026-11-28T08:00:00+00:00"
-    assert store.last_indexed_at() == "2026-11-28T08:00:00+00:00"
+    assert store.doc("b").indexed_at == "2099-01-01T00:00:00+00:00"
+    assert store.last_indexed_at() == "2099-01-01T00:00:00+00:00"
 
 
 def test_last_indexed_at_empty_index(store):
