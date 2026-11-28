@@ -1,4 +1,8 @@
-"""Plain-text Internet-Draft parser (RFC text format, form-feed paged)."""
+"""Plain-text Internet-Draft parser (RFC text format, form-feed paged).
+
+Text without form feeds or `[Page N]` footers (RFCs published since 2020) has no
+pages, so its blocks carry `page=None` rather than an invented page 1.
+"""
 import re
 import textwrap
 from pathlib import Path
@@ -13,7 +17,7 @@ _LIST_ITEM_RE = re.compile(r"^\s+(?:[-*o]|\d+\.|\[\d+\])\s")
 _BOILERPLATE = {"status of this memo", "copyright notice", "table of contents"}
 _MAX_UNNUMBERED = 70
 
-Line = tuple[str, int]  # (text, page)
+Line = tuple[str, int | None]  # (text, page)
 
 
 def _split_pages(text: str) -> list[list[str]]:
@@ -85,6 +89,8 @@ def _paragraph(lines: list[Line]) -> Block:
 def parse_ietf(path: Path) -> ParsedDoc:
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     lines = _join_pages(_strip_furniture(_split_pages(text)))
+    if "\f" not in text and not any(_FOOTER_RE.search(ln) for ln in text.split("\n")):
+        lines = [(t, None) for t, _ in lines]
 
     blocks: list[Block] = []
     start = next((i for i, (t, _) in enumerate(lines) if t == "Abstract" and _is_heading(lines, i)), 0)

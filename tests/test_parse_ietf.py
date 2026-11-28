@@ -53,6 +53,17 @@ def test_ietf_without_form_feeds_pages_end_at_footers(tmp_path):
     assert next(b for b in doc.blocks if "baseline paragraph on page three" in b.text).page == 3
 
 
+def test_ietf_unpaginated_text_has_no_pages(tmp_path):
+    """RFCs since 2020 are published without footers or form feeds: no page is invented."""
+    src = "\n".join(ln for ln in (FIXTURES / "draft.txt").read_text().replace("\f", "").split("\n")
+                     if "[Page " not in ln)
+    path = tmp_path / "unpaginated.txt"
+    path.write_text(src)
+    doc = parse_ietf(path)
+    assert doc.blocks and all(b.page is None for b in doc.blocks)
+    assert any(b.section for b in doc.blocks if b.kind == "heading")
+
+
 REAL = Path(__file__).parents[1] / "library/ietf-drafts/draft-ietf-moq-transport-23.txt"
 
 
