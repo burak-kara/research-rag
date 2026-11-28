@@ -1,3 +1,6 @@
+import sqlite3
+from datetime import datetime, timedelta
+
 import numpy as np
 import pytest
 
@@ -124,6 +127,44 @@ def test_mark_failed_records_entry_fields(store):
         ("failed", "boom", "abc", "C", "T", "2", "paper", "/abs/x.pdf")
     assert d.n_chunks == 0 and store.fts_search('"old"', 5, None, None) == []
     assert store.all_vectors(None, None)[0].shape[0] == 0
+
+
+def test_writes_stamp_indexed_at_in_utc(store, monkeypatch):
+    store.replace_document(doc_rec("a"), [(chunk(0, "alpha"), unit_vec(0), 1)])
+    stamp = datetime.fromisoformat(store.doc("a").indexed_at)
+    assert stamp.utcoffset() == timedelta(0) and abs(datetime.now(stamp.tzinfo) - stamp) < timedelta(minutes=1)
+    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
+    e = Entry(id="b", path="papers/b.pdf", sha256="s", title="B", cite_as="B", type="paper",
+              edition=None, origin=None, added="2026-01-01")
+    store.mark_failed(e, "/abs/b.pdf", "boom")
+    assert store.doc("b").indexed_at == "2026-11-28T08:00:00+00:00"
+    assert store.last_indexed_at() == "2026-11-28T08:00:00+00:00"
+
+
+def test_last_indexed_at_empty_index(store):
+    assert store.last_indexed_at() is None
+
+
+def test_index_without_indexed_at_column_is_migrated(tmp_path):
+    """An index built before indexed_at existed opens, and its documents report no time."""
+    path = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE documents (
+            id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, cite_as TEXT NOT NULL, title TEXT NOT NULL,
+            edition TEXT, type TEXT NOT NULL, path TEXT NOT NULL, origin TEXT,
+            status TEXT NOT NULL, error TEXT, chunker_version TEXT NOT NULL,
+            scanned INTEGER NOT NULL, n_chunks INTEGER NOT NULL);
+        INSERT INTO documents VALUES ('old', 'sha', 'Old', 'Old', NULL, 'paper', '/lib/old.pdf', NULL,
+                                      'indexed', NULL, '2', 0, 1);""")
+    conn.close()
+    s = Store(path)
+    try:
+        assert s.doc("old").indexed_at is None and s.last_indexed_at() is None
+        s.replace_document(doc_rec("new"), [(chunk(0, "x"), unit_vec(0), 1)])
+        assert s.doc("new").indexed_at is not None
+    finally:
+        s.close()
 
 
 def test_delete_and_clear_keep_meta(store):

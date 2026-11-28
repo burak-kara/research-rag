@@ -50,7 +50,8 @@ def test_list_documents_shows_indexed_and_failed(cfg, indexed_store):
     assert docs["bad"]["status"] == "failed" and docs["bad"]["note"] == "boom"
     assert docs["scan"]["note"] == "scanned (OCR)"
     assert docs["iso"]["note"] is None and docs["iso"]["cite_as"] == "ISO/IEC 14496-12:2022"
-    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "status", "n_chunks", "note"}
+    assert docs["iso"]["indexed_at"] == indexed_store.doc("iso").indexed_at is not None
+    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "status", "n_chunks", "indexed_at", "note"}
     assert "seq" not in docs  # in the store but not the manifest: removed on the next index
     only = tool_list_documents(cfg, indexed_store, "spec-html")["documents"]
     assert [d["id"] for d in only] == ["hls"]
@@ -60,7 +61,8 @@ def test_list_documents_shows_unindexed_manifest_entry_as_pending(cfg, indexed_s
     _write_manifest(cfg, [("iso", "spec-pdf", "ISO/IEC 14496-12:2022"), ("new-paper", "paper", "New Paper 2026")])
     docs = {d["id"]: d for d in tool_list_documents(cfg, indexed_store)["documents"]}
     assert docs["new-paper"] == {"id": "new-paper", "cite_as": "New Paper 2026", "type": "paper", "edition": None,
-                                 "status": "pending", "n_chunks": 0, "note": "not indexed"}
+                                 "status": "pending", "n_chunks": 0, "indexed_at": None,
+                                 "note": "not indexed"}
     assert docs["iso"]["status"] == "indexed"
 
 

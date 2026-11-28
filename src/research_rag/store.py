@@ -4,6 +4,7 @@ import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -20,7 +21,7 @@ CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, cite_as TEXT NOT NULL, title TEXT NOT NULL,
     edition TEXT, type TEXT NOT NULL, path TEXT NOT NULL, origin TEXT,
     status TEXT NOT NULL, error TEXT, chunker_version TEXT NOT NULL,
-    scanned INTEGER NOT NULL, n_chunks INTEGER NOT NULL
+    scanned INTEGER NOT NULL, n_chunks INTEGER NOT NULL, indexed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +35,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, heading, tokenize
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-_DOC_COLS = "id, sha256, cite_as, title, edition, type, path, origin, status, error, chunker_version, scanned, n_chunks"
+_DOC_COLS = ("id, sha256, cite_as, title, edition, type, path, origin, status, error, chunker_version, scanned, "
+            "n_chunks, indexed_at")
 _CHUNK_COLS = ("id, doc_id, ord, text, heading_path, section, page_start, page_end, "
                "page_label_start, page_label_end, anchor, token_count")
 
@@ -54,6 +56,7 @@ class DocRecord:
     chunker_version: str
     scanned: bool
     n_chunks: int
+    indexed_at: str | None = None  # UTC ISO 8601; the store sets it on every write
 
 
 @dataclass
@@ -72,8 +75,12 @@ class ChunkRecord:
     token_count: int
 
 
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
 def _doc(row: sqlite3.Row | tuple) -> DocRecord:
-    return DocRecord(*row[:11], scanned=bool(row[11]), n_chunks=row[12])
+    return DocRecord(*row[:11], scanned=bool(row[11]), n_chunks=row[12], indexed_at=row[13])
 
 
 def _chunk(row: tuple) -> ChunkRecord:
@@ -98,6 +105,8 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        if "indexed_at" not in {r[1] for r in self._conn.execute("PRAGMA table_info(documents)")}:
+            self._conn.execute("ALTER TABLE documents ADD COLUMN indexed_at TEXT")  # index built before it existed
 
     def close(self) -> None:
         self._conn.close()
@@ -146,11 +155,16 @@ class Store:
         c.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE doc_id = ?)", (doc_id,))
         c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
 
+    def last_indexed_at(self) -> str | None:
+        """Time of the latest document write (indexed or failed), or None if there is none."""
+        return self._conn.execute("SELECT MAX(indexed_at) FROM documents").fetchone()[0]
+
     @staticmethod
     def _upsert_doc(c: sqlite3.Connection, r: DocRecord) -> None:
-        c.execute(f"INSERT OR REPLACE INTO documents ({_DOC_COLS}) VALUES ({','.join('?' * 13)})",
+        r.indexed_at = _now()
+        c.execute(f"INSERT OR REPLACE INTO documents ({_DOC_COLS}) VALUES ({','.join('?' * 14)})",
                   (r.id, r.sha256, r.cite_as, r.title, r.edition, r.type, r.path, r.origin,
-                   r.status, r.error, r.chunker_version, int(r.scanned), r.n_chunks))
+                   r.status, r.error, r.chunker_version, int(r.scanned), r.n_chunks, r.indexed_at))
 
     def replace_document(self, rec: DocRecord, chunks: list[tuple[Chunk, np.ndarray, int]]) -> None:
         with self._tx() as c:

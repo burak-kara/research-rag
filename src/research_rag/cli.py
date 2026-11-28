@@ -71,10 +71,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
     store = Store(cfg.index_path)
     try:
         rows = status_rows(cfg, store)
+        last = store.last_indexed_at()
     finally:
         store.close()
-    for id, type_, status, n_chunks, note in rows:
-        print(f"{id}\t{type_}\t{status}\t{n_chunks}\t{note}".rstrip("\t"))
+    for id, type_, status, n_chunks, indexed_at, note in rows:
+        print(f"{id}\t{type_}\t{status}\t{n_chunks}\t{indexed_at}\t{note}".rstrip("\t"))
+    print(f"last indexed: {last or 'never'}")
     return 0
 
 

@@ -69,6 +69,16 @@ def test_index_then_skip_unchanged(cfg, store, fake_embedder, two_docs):
     assert r2.indexed == []
 
 
+def test_skipped_documents_keep_their_indexed_at(cfg, store, fake_embedder, two_docs, monkeypatch):
+    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
+    run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-29T08:00:00+00:00")
+    _edit_manifest(cfg, lambda es: [{**e, "cite_as": "Changed 2026"} if e["id"] == two_docs[1] else e for e in es])
+    run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    assert store.doc(two_docs[0]).indexed_at == "2026-11-28T08:00:00+00:00"
+    assert store.doc(two_docs[1]).indexed_at == "2026-11-29T08:00:00+00:00"
+
+
 def test_parse_failure_recorded_and_run_continues(cfg, store, fake_embedder, two_docs):
     r = run_index(cfg, store, fake_embedder, parsers={**FAKE_PARSERS, "paper": boom})
     assert list(r.failed) == [two_docs[0]] and "ValueError: bad pdf" in r.failed[two_docs[0]]
@@ -165,12 +175,14 @@ def test_embed_error_aborts_run(cfg, store, two_docs):
     assert [d for d in store.docs() if d.status == "failed"] == []
 
 
-def test_status_rows(cfg, store, fake_embedder, two_docs):
-    assert {r[2:] for r in status_rows(cfg, store)} == {("pending", 0, "not indexed")}
+def test_status_rows(cfg, store, fake_embedder, two_docs, monkeypatch):
+    assert {r[2:] for r in status_rows(cfg, store)} == {("pending", 0, "", "not indexed")}
+    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
     run_index(cfg, store, fake_embedder, parsers={**FAKE_PARSERS, "paper": boom})
     rows = {r[0]: r for r in status_rows(cfg, store)}
-    assert rows[two_docs[0]][2] == "failed" and "bad pdf" in rows[two_docs[0]][4]
+    assert rows[two_docs[0]][2] == "failed" and "bad pdf" in rows[two_docs[0]][5]
     assert rows[two_docs[1]][2] == "indexed" and rows[two_docs[1]][3] > 0
+    assert {r[4] for r in rows.values()} == {"2026-11-28T08:00:00+00:00"}
 
 
 def test_cli_index_ollama_down_exits_1(cfg, monkeypatch, capsys):
@@ -181,11 +193,14 @@ def test_cli_index_ollama_down_exits_1(cfg, monkeypatch, capsys):
 def test_cli_index_and_status(cfg, monkeypatch, capsys, two_docs):
     monkeypatch.setattr(cli, "make_embedder", lambda cfg: FakeEmbedder())
     monkeypatch.setattr("research_rag.indexer.DEFAULT_PARSERS", FAKE_PARSERS)
+    monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
     assert cli.main(["index"]) == 0
     out = capsys.readouterr().out
     assert f"indexed {two_docs[0]} (" in out and "indexed: 2" in out
     assert cli.main(["status"]) == 0
-    assert "indexed" in capsys.readouterr().out
+    out = capsys.readouterr().out.splitlines()
+    assert f"{two_docs[0]}\tpaper\tindexed" in out[0] and "\t2026-11-28T08:00:00+00:00" in out[0]
+    assert out[-1] == "last indexed: 2026-11-28T08:00:00+00:00"
 
 
 class _PartialConverter:

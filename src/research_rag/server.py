@@ -58,12 +58,12 @@ def tool_list_documents(cfg: Config, store: Store, doc_type: str | None = None) 
             continue
         rec = store.doc(e.id)
         if rec is None:
-            status, n_chunks, note = "pending", 0, "not indexed"
+            status, n_chunks, indexed_at, note = "pending", 0, None, "not indexed"
         else:
-            status, n_chunks = rec.status, rec.n_chunks
+            status, n_chunks, indexed_at = rec.status, rec.n_chunks, rec.indexed_at
             note = rec.error if rec.status == "failed" else "scanned (OCR)" if rec.scanned else None
         docs.append({"id": e.id, "cite_as": e.cite_as, "type": e.type, "edition": e.edition,
-                     "status": status, "n_chunks": n_chunks, "note": note})
+                     "status": status, "n_chunks": n_chunks, "indexed_at": indexed_at, "note": note})
     return {"documents": docs}
 
 

@@ -65,7 +65,7 @@ uv run research-rag index
 uv run research-rag index --only draft-ietf-moq-transport-23
 ```
 
-Show per-document status (id, type, status, chunk count, note):
+Show per-document status (id, type, status, chunk count, indexed at, note), followed by the time of the latest index write:
 
 ```sh
 uv run research-rag status
