@@ -82,3 +82,34 @@ def test_roman_looking_letter_continues_annex_sequence():
 def test_annex_sequence_survives_annex_subsections():
     got = _classify(["2. Body", "A. Refs", "B. Notes", "B.1 Detail", "C. Changes", "D. Examples"])
     assert got == [("2", 1), ("A", 1), ("B", 1), ("B.1", 2), ("C", 1), ("D", 1)]
+
+
+def _doc_with_list(item_pages: list[int]):
+    from docling_core.types.doc import BoundingBox, DoclingDocument, ProvenanceItem, Size
+
+    doc = DoclingDocument(name="t")
+    for n in sorted(set(item_pages)):
+        doc.add_page(page_no=n, size=Size(width=100, height=100))
+    group = doc.add_list_group()
+    for i, page in enumerate(item_pages):
+        prov = ProvenanceItem(page_no=page, bbox=BoundingBox(l=0, t=0, r=1, b=1), charspan=(0, 1))
+        doc.add_list_item(f"item {i}", parent=group, prov=prov)
+    return doc
+
+
+def test_list_spanning_pages_is_split_per_page():
+    from research_rag.blocks import docling_items_to_blocks
+
+    blocks = docling_items_to_blocks(_doc_with_list([3, 3, 4, 5, 5]))
+    assert [(b.kind, b.page, b.text) for b in blocks] == [
+        ("list", 3, "- item 0\n- item 1"),
+        ("list", 4, "- item 2"),
+        ("list", 5, "- item 3\n- item 4"),
+    ]
+
+
+def test_list_on_one_page_stays_one_block():
+    from research_rag.blocks import docling_items_to_blocks
+
+    blocks = docling_items_to_blocks(_doc_with_list([7, 7, 7]))
+    assert [(b.page, b.text) for b in blocks] == [(7, "- item 0\n- item 1\n- item 2")]

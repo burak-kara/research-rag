@@ -129,6 +129,8 @@ def docling_items_to_blocks(doc) -> list[Block]:
         if isinstance(item, ListItem):
             text = item.text.strip()
             if text and not is_furniture(text):
+                if list_lines and page is not None and page != list_page:
+                    flush_list()  # a block has one page: keep citations on the page the item is on
                 if not list_lines:
                     list_page = page
                 list_lines.append(f"- {text}")
