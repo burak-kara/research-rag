@@ -49,7 +49,8 @@ def env_home(tmp_path, monkeypatch):
     (tmp_path / "library" / "manifest.json").write_text('{"entries": []}')
     with mock.patch.dict(os.environ):
         monkeypatch.setenv("RESEARCH_RAG_HOME", str(tmp_path))
-        for key in ("RESEARCH_RAG_TEST_A", "RESEARCH_RAG_TEST_B", "RESEARCH_RAG_OLLAMA_URL"):
+        for key in ("RESEARCH_RAG_TEST_A", "RESEARCH_RAG_TEST_B", "RESEARCH_RAG_OLLAMA_URL", "RESEARCH_RAG_OPENALEX_KEY",
+                    "RESEARCH_RAG_CROSSREF_MAILTO", "RESEARCH_RAG_RERANK", "RESEARCH_RAG_RERANK_MODEL"):
             os.environ.pop(key, None)
         yield tmp_path
 
@@ -121,3 +122,23 @@ def test_server_loads_env_file_before_building(env_home, monkeypatch):
     monkeypatch.setattr(server, "build_server", fake_build_server)
     server.main()
     assert seen["a"] == "from-file"
+
+
+def test_env_file_reaches_every_consumer(env_home):
+    """The variables .env.example documents arrive where they are used, not just in os.environ."""
+    from research_rag.fetch import Resolver
+    from research_rag.meta import Registry
+    from research_rag.rerank import make_reranker
+
+    (env_home / ".env").write_text("RESEARCH_RAG_OPENALEX_KEY=k\nRESEARCH_RAG_CROSSREF_MAILTO=me@example.org\n"
+                                   "RESEARCH_RAG_RERANK=1\nRESEARCH_RAG_RERANK_MODEL=some/model\n")
+    load_env_file()
+    resolver, registry = Resolver(), Registry()
+    try:
+        assert resolver._openalex_headers == {"Authorization": "Bearer k"}
+        assert registry._client.headers["User-Agent"] == "research-rag/0.1 (mailto:me@example.org)"
+    finally:
+        resolver.close()
+        registry.close()
+    reranker = make_reranker()  # loads nothing until the first query
+    assert reranker is not None and reranker.name == "some/model"
