@@ -116,8 +116,14 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     print(f"MRR: {result.mrr:.3f}   recall@1: {result.recall_at(1):.3f}   recall@3: {result.recall_at(3):.3f}   "
           f"recall@{args.k}: {result.recall_at(args.k):.3f}")
     print(f"latency: p50 {result.latency(0.5) * 1000:.0f} ms, p95 {result.latency(0.95) * 1000:.0f} ms")
+    print(f"distinct docs@{args.k}: {result.mean_distinct_docs:.1f} (mean)")
+    if result.groups:
+        print(f"multi-source: {len(result.groups)} questions, group recall@{args.k} {result.group_recall:.3f}, "
+              f"complete@{args.k} {result.complete:.3f}")
     for q, doc_ids in result.misses:
         print(f"miss: {q}\n  top: {', '.join(doc_ids) or '(no hits)'}")
+        if q in result.missing:
+            print(f"  missing: {'; '.join(result.missing[q])}")
     return 0 if result.passed else 4
 
 

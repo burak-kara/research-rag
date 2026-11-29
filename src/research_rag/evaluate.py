@@ -41,6 +41,23 @@ class EvalResult:
     # hit is in the expected document and, when the question names a section, covers that section.
     ranks: list[int | None] = field(default_factory=list)
     latencies_s: list[float] = field(default_factory=list)
+    # (groups satisfied, groups total) for each question with two or more groups
+    groups: list[tuple[int, int]] = field(default_factory=list)
+    distinct_docs: list[int] = field(default_factory=list)  # distinct doc_ids in the top k, per question
+    missing: dict[str, list[str]] = field(default_factory=dict)  # multi-group question -> groups it missed
+
+    @property
+    def group_recall(self) -> float:
+        total = sum(t for _, t in self.groups)
+        return sum(s for s, _ in self.groups) / total if total else 0.0
+
+    @property
+    def complete(self) -> float:
+        return sum(1 for s, t in self.groups if s == t) / len(self.groups) if self.groups else 0.0
+
+    @property
+    def mean_distinct_docs(self) -> float:
+        return statistics.fmean(self.distinct_docs) if self.distinct_docs else 0.0
 
     @property
     def mrr(self) -> float:
@@ -153,27 +170,40 @@ def _is_answer(h, place: Place) -> bool:
     return h.doc_id == place.doc_id and (place.section is None or _covers(h, place.section))
 
 
+def _label(group: tuple[Place, ...]) -> str:
+    return " | ".join(p.doc_id + (f" §{p.section}" if p.section else "") for p in group)
+
+
 def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
     doc_hits = section_hits = section_total = 0
     misses: list[tuple[str, list[str]]] = []
     ranks: list[int | None] = []
     latencies: list[float] = []
+    groups: list[tuple[int, int]] = []
+    distinct: list[int] = []
+    missing: dict[str, list[str]] = {}
     for question in questions:
         start = time.perf_counter()
         hits = searcher.search(question.q, k=k)
         latencies.append(time.perf_counter() - start)
-        place = question.expected[0][0]  # Task 2 generalises this to every group
-        doc_ok = any(h.doc_id == place.doc_id for h in hits)
-        doc_hits += doc_ok
-        rank = next((i for i, h in enumerate(hits, start=1) if _is_answer(h, place)), None)
+        distinct.append(len({h.doc_id for h in hits}))
+        places = [p for group in question.expected for p in group]
+        rank = next((i for i, h in enumerate(hits, start=1) if any(_is_answer(h, p) for p in places)), None)
         ranks.append(rank)
+        doc_ok = all(any(h.doc_id == p.doc_id for h in hits for p in group) for group in question.expected)
+        doc_hits += doc_ok
+        found = [any(_is_answer(h, p) for h in hits for p in group) for group in question.expected]
         section_ok = True
-        if place.section is not None:
+        if any(p.section is not None for p in places):
             section_total += 1
-            section_ok = rank is not None
+            section_ok = all(found)
             section_hits += section_ok
+        if len(question.expected) > 1:
+            groups.append((sum(found), len(found)))
+            if not all(found):
+                missing[question.q] = [_label(g) for g, ok in zip(question.expected, found) if not ok]
         if not (doc_ok and section_ok):
             misses.append((question.q, [h.doc_id for h in hits]))
     return EvalResult(n=len(questions), doc_recall=_ratio(doc_hits, len(questions)),
                       section_recall=_ratio(section_hits, section_total), misses=misses,
-                      ranks=ranks, latencies_s=latencies)
+                      ranks=ranks, latencies_s=latencies, groups=groups, distinct_docs=distinct, missing=missing)

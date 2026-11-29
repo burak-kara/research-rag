@@ -234,3 +234,42 @@ def test_load_expected_rejects_malformed(tmp_path, body, needle):
     p.write_text(f"questions:\n  - {body}\n")
     with pytest.raises(QuestionsError, match=re.escape(needle)):
         load_questions(p)
+
+
+STEER = Question("s", ((Place("hls", "7"),), (Place("cs-05"), Place("cs-03"))), "seed")
+
+
+def test_any_place_in_a_group_satisfies_it():
+    r = run_eval(StubSearcher({"s": [hit("cs-03", "3"), hit("hls", "7.1")]}), [STEER])
+    assert r.groups == [(2, 2)] and r.complete == 1.0 and r.ranks == [1] and r.section_recall == 1.0
+
+
+def test_missing_group_fails_section_and_doc_recall_but_keeps_rank():
+    r = run_eval(StubSearcher({"s": [hit("x", None), hit("hls", "7")]}), [STEER])
+    assert r.ranks == [2] and r.groups == [(1, 2)] and r.group_recall == 0.5 and r.complete == 0.0
+    assert r.doc_recall == 0.0 and r.section_recall == 0.0
+    assert r.missing == {"s": ["cs-05 | cs-03"]}
+
+
+def test_distinct_docs_counts_top_k():
+    r = run_eval(StubSearcher({"q": [hit("a", None), hit("a", None), hit("b", None)]}),
+                 [Question.single("q", "a", None, "seed")])
+    assert r.distinct_docs == [2] and r.groups == []  # single-group questions are not in groups
+    assert r.mean_distinct_docs == 2.0
+
+
+def test_cli_eval_prints_multi_source_lines(cfg, monkeypatch, capsys):
+    from conftest import chunk, doc_rec
+    from research_rag.store import Store
+
+    store = Store(cfg.index_path)
+    store.replace_document(doc_rec("d"), [(chunk(0, "alpha beta", ["H"], section="1"), FakeEmbedder().embed("x")[0], 5)])
+    store.close()
+    monkeypatch.setattr(cli, "make_embedder", lambda c: FakeEmbedder())
+    _write_questions(cfg, "questions:\n  - q: alpha\n    expected:\n      - [{doc_id: d, section: '1'}]\n"
+                          "      - [{doc_id: e}]\n    source: seed\n")
+    assert cli.main(["eval"]) == 4
+    out = capsys.readouterr().out
+    assert "distinct docs@8: 1.0 (mean)" in out
+    assert "multi-source: 1 questions, group recall@8 0.500, complete@8 0.000" in out
+    assert "  missing: e" in out
