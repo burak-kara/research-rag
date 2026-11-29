@@ -4,7 +4,7 @@ import sys
 from conftest import RRF_QUERY
 
 from research_rag import server
-from research_rag.rerank import CrossEncoderReranker, RerankError, make_reranker, rerank_order
+from research_rag.rerank import DEFAULT_RERANK_MODEL, CrossEncoderReranker, RerankError, make_reranker, rerank_order
 from research_rag.search import Searcher
 
 
@@ -76,6 +76,18 @@ def test_bad_model_name_is_a_rerank_error(monkeypatch):
         raise AssertionError("expected RerankError")
 
 
+def test_non_cross_encoder_model_is_a_rerank_error(tmp_path):
+    # A causal LM (e.g. Qwen3-Reranker) would load with a random classification head and score noise.
+    (tmp_path / "config.json").write_text('{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}')
+    r = CrossEncoderReranker(str(tmp_path))
+    try:
+        r.score("q", ["t"])
+    except RerankError as exc:
+        assert "Qwen3ForCausalLM" in str(exc) and "sequence-classification" in str(exc)
+    else:
+        raise AssertionError("expected RerankError")
+
+
 def test_reranking_off_never_imports_torch(tmp_path):
     code = (
         "import sys\n"
@@ -87,3 +99,8 @@ def test_reranking_off_never_imports_torch(tmp_path):
     env = {"PATH": "/usr/bin:/bin", "RESEARCH_RAG_RERANK": "0"}
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
+
+
+def test_make_reranker_force_ignores_the_switch_but_keeps_the_model():
+    assert make_reranker({}, force=True).name == DEFAULT_RERANK_MODEL
+    assert make_reranker({"RESEARCH_RAG_RERANK": "0", "RESEARCH_RAG_RERANK_MODEL": "Qwen/x"}, force=True).name == "Qwen/x"

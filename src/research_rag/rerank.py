@@ -9,9 +9,10 @@ import os
 from collections.abc import Mapping
 from typing import Protocol
 
-RERANK_N = 30  # fused candidates the reranker reorders
-DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
-MAX_LENGTH = 1024  # query + chunk tokens; chunks are capped at 1,024 embedding tokens
+# 15 pairs of 512 tokens keep the added p50 near 1.5 s on an M1 Pro; 30 x 1,024 took 5.6 s.
+RERANK_N = 15  # fused candidates the reranker reorders
+DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-v2-m3"  # must be a sequence-classification cross-encoder
+MAX_LENGTH = 512  # query + chunk tokens; longer chunks lose their tail
 BATCH = 8
 _ON = {"1", "true", "yes", "on"}
 
@@ -44,11 +45,16 @@ class CrossEncoderReranker:
     def _load(self) -> None:
         try:
             import torch
-            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+            from transformers import AutoConfig, AutoModelForSequenceClassification, AutoTokenizer
 
+            archs = AutoConfig.from_pretrained(self.name).architectures or []
+            if not any(a.endswith("ForSequenceClassification") for a in archs):
+                # Any other model would load with a random classification head and score noise.
+                raise ValueError(f"not a sequence-classification cross-encoder ({', '.join(archs) or 'no architecture'})")
             self._device = "mps" if torch.backends.mps.is_available() else "cpu"
             self._tokenizer = AutoTokenizer.from_pretrained(self.name)
-            self._model = AutoModelForSequenceClassification.from_pretrained(self.name).to(self._device).eval()
+            model = AutoModelForSequenceClassification.from_pretrained(self.name).to(self._device).eval()
+            self._model = model.half() if self._device == "mps" else model  # fp16 is slow or unsupported on CPU
         except Exception as exc:  # missing package, no network for the first download, bad model name
             raise RerankError(f"reranker {self.name} failed to load: {type(exc).__name__}: {exc}") from exc
 
@@ -70,8 +76,8 @@ class CrossEncoderReranker:
         return out
 
 
-def make_reranker(env: Mapping[str, str] = os.environ) -> Reranker | None:
-    """The reranker RESEARCH_RAG_RERANK asks for, or None. Nothing is loaded here."""
-    if env.get("RESEARCH_RAG_RERANK", "").strip().lower() not in _ON:
+def make_reranker(env: Mapping[str, str] = os.environ, *, force: bool = False) -> Reranker | None:
+    """The reranker RESEARCH_RAG_RERANK (or `force`) asks for, or None. Nothing is loaded here."""
+    if not force and env.get("RESEARCH_RAG_RERANK", "").strip().lower() not in _ON:
         return None
     return CrossEncoderReranker(env.get("RESEARCH_RAG_RERANK_MODEL") or DEFAULT_RERANK_MODEL)
