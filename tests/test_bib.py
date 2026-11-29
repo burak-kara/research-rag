@@ -1,0 +1,117 @@
+import os
+
+from conftest import put
+from research_rag.bib import family_name, load_bib, norm_doi, norm_title, plain
+
+PRIMARY = b"""% header comment
+@inproceedings{kara2024dynamic,
+    author    = {Kara, Burak and Simon, Gwendal},
+    booktitle = {ACM MHV},
+    doi       = {10.1145/3638036.3640252},
+    title     = {Dynamic Content Steering Services},
+    year      = {2024}
+}
+
+@misc{shreedhar2026momq,
+    author       = {Shreedhar, Tanya and Kuipers, Fernando},
+    howpublished = {[Online] Available: \\url{https://arxiv.org/abs/2608.10741}},
+    title        = {Media-over-Multipath-{QUIC}},
+    year         = {2026}
+}
+
+@article{maille2014,
+    author = {Maill{\\'e}, Patrick and van der Berg, Jan and {DASH-IF}},
+    title  = {Caf{\\'e} Economics},
+    year   = 2014
+}
+
+@IEEEtranBSTCTL{BSTcontrol,
+    CTLuse_forced_etal = "yes"
+}
+"""
+
+THESIS = b"""@inproceedings{mao2017neural,
+    author = {Mao, Hongzi},
+    doi    = {10.1145/3638036.3640252},
+    title  = {Something},
+    year   = {2017}
+}
+@inproceedings{kara2024dynamic,
+    author = {Kara, B.},
+    title  = {Old copy},
+    year   = {2024}
+}
+@misc{retitled,
+    title = {dynamic content steering services},
+    year  = {2024}
+}
+@book{only_here,
+    author = {Osborne, Martin J.},
+    title  = {A Course in Game Theory},
+    year   = {1994}
+}
+"""
+
+
+def test_primary_wins_and_secondary_only_adds_new_works(cfg):
+    put(cfg, "references.bib", PRIMARY)
+    put(cfg, "own/thesis/refs.bib", THESIS)
+    bib = load_bib(cfg.library_dir)
+    assert set(bib.entries) == {"kara2024dynamic", "shreedhar2026momq", "maille2014", "only_here"}
+    assert bib.get("kara2024dynamic").title == "Dynamic Content Steering Services"
+    reasons = {key: reason for _, key, reason in bib.skipped}
+    assert reasons["mao2017neural"] == "same DOI as kara2024dynamic"
+    assert reasons["kara2024dynamic"].startswith("key already defined in references.bib")
+    assert reasons["retitled"] == "same title as kara2024dynamic"
+    assert bib.get("only_here").source == "own/thesis/refs.bib"
+
+
+def test_entry_text_is_verbatim_and_style_control_is_skipped(cfg):
+    put(cfg, "references.bib", PRIMARY)
+    bib = load_bib(cfg.library_dir)
+    assert bib.get("maille2014").text.startswith("@article{maille2014,") and "Maill{\\'e}" in bib.get("maille2014").text
+    assert "BSTcontrol" not in bib.entries
+
+
+def test_lookups_by_doi_arxiv_title_and_search(cfg):
+    put(cfg, "references.bib", PRIMARY)
+    bib = load_bib(cfg.library_dir)
+    assert bib.by_doi("https://doi.org/10.1145/3638036.3640252").key == "kara2024dynamic"
+    assert bib.by_arxiv("2608.10741").key == "shreedhar2026momq"
+    assert bib.by_title("Café economics").key == "maille2014"
+    assert [e.key for e in bib.search("maille cafe")] == ["maille2014"]
+    assert [e.key for e in bib.search("content steering")] == ["kara2024dynamic"]
+    assert bib.search("") == []
+
+
+def test_duplicate_key_in_one_file_is_reported(cfg):
+    put(cfg, "references.bib", b"@misc{a, title={One}}\n@misc{a, title={Two}}\n")
+    bib = load_bib(cfg.library_dir)
+    assert bib.get("a").title == "One"
+    assert ("references.bib", "a", "duplicate key in the same file") in bib.skipped
+
+
+def test_edited_file_is_reparsed(cfg):
+    put(cfg, "references.bib", b"@misc{a, title={One}}\n")
+    assert load_bib(cfg.library_dir).get("a").title == "One"
+    p = cfg.library_dir / "references.bib"
+    p.write_bytes(b"@misc{a, title={Two words}}\n")
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert load_bib(cfg.library_dir).get("a").title == "Two words"
+
+
+def test_no_bib_files_gives_empty_index(cfg):
+    assert load_bib(cfg.library_dir).entries == {}
+
+
+def test_names_and_normalisation():
+    assert family_name("Maill{\\'e}, Patrick") == "Maillé"
+    assert family_name("Jan van der Berg") == "van der Berg"
+    assert family_name("{DASH-IF}") == "DASH-IF"
+    assert family_name("Ayse B. Demir") == "Demir"
+    assert plain("{ISO/IEC} 14496-12 --- {MPEG}") == "ISO/IEC 14496-12 — MPEG"
+    assert norm_title("Caf{\\'e}") != norm_title("Café")  # norm_title expects plain text
+    assert norm_title(plain("Caf{\\'e}")) == norm_title("Café") == "cafe"
+    assert norm_doi("https://doi.org/10.1145/3593908.3593944.") == "10.1145/3593908.3593944"
+    assert norm_doi("no doi here") is None
