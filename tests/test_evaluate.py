@@ -198,3 +198,11 @@ def test_latency_quantiles():
     r = EvalResult(n=0, doc_recall=1, section_recall=1, misses=[], latencies_s=[0.1, 0.2, 0.3, 0.4, 1.0])
     assert r.latency(0.5) == pytest.approx(0.3)
     assert EvalResult(n=0, doc_recall=1, section_recall=1, misses=[]).mrr == 0.0
+
+
+def test_cli_eval_questions_path_is_read_from_research_rag_home(cfg, monkeypatch, capsys, tmp_path):
+    (cfg.home / "eval").mkdir(exist_ok=True)
+    (cfg.home / "eval" / "extra.yaml").write_text("questions: []\n")
+    monkeypatch.chdir(tmp_path.parent)  # the current directory must not matter
+    assert cli.main(["eval", "--questions", "eval/extra.yaml"]) == 0
+    assert "no questions in eval/extra.yaml" in capsys.readouterr().out

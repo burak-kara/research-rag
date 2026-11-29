@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 from typing import get_args
 
 import httpx
@@ -86,13 +87,15 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config()
+    path = Path(args.questions)
+    path = path if path.is_absolute() else cfg.home / path  # never resolve from the current directory
     try:
-        questions = load_questions(cfg.home / "eval" / "questions.yaml")
+        questions = load_questions(path)
     except (ValueError, yaml.YAMLError, OSError) as exc:
-        print(f"error: eval/questions.yaml: {' '.join(str(exc).split())}", file=sys.stderr)
+        print(f"error: {args.questions}: {' '.join(str(exc).split())}", file=sys.stderr)
         return 2
     if not questions:
-        print("no questions in eval/questions.yaml")
+        print(f"no questions in {args.questions}")
         return 0
     store = Store(cfg.index_path)
     try:
@@ -209,6 +212,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("eval", help="run eval/questions.yaml and report recall@k")
     p_eval.add_argument("--k", type=int, default=8)
+    p_eval.add_argument("--questions", default="eval/questions.yaml",
+                        help="questions file; a relative path is read from RESEARCH_RAG_HOME")
     p_eval.add_argument("--rerank", action="store_true", help="rerank with RESEARCH_RAG_RERANK_MODEL (default bge-reranker-v2-m3)")
     p_eval.set_defaults(func=_cmd_eval)
     return parser
