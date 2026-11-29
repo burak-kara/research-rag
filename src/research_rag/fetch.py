@@ -85,7 +85,9 @@ class Resolver:
             self.errors.append(f"openalex {doi}: {type(exc).__name__}")
             return None
         if resp.status_code != 200:
-            if resp.status_code == 429:
+            if resp.status_code == 401:
+                self.errors.append(f"openalex {doi}: HTTP 401, API key rejected; check RESEARCH_RAG_OPENALEX_KEY")
+            elif resp.status_code == 429:
                 self.errors.append(f"openalex {doi}: HTTP 429, rate limit or daily budget; set RESEARCH_RAG_OPENALEX_KEY")
             elif resp.status_code != 404:
                 self.errors.append(f"openalex {doi}: HTTP {resp.status_code}")

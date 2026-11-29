@@ -181,6 +181,7 @@ def _paper(lib, key="huang2014bba"):
 @pytest.mark.parametrize("response, error", [
     (httpx.Response(404), None),
     (httpx.Response(429), "RESEARCH_RAG_OPENALEX_KEY"),
+    (httpx.Response(401), "HTTP 401, API key rejected; check RESEARCH_RAG_OPENALEX_KEY"),
     (httpx.Response(500), "HTTP 500"),
     (httpx.Response(200, text="not json"), "malformed"),
 ])
