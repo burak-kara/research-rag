@@ -1,7 +1,9 @@
 import os
 
+import pytest
+
 from conftest import put
-from research_rag.bib import family_name, load_bib, norm_doi, norm_title, plain
+from research_rag.bib import family_name, insert_entries, load_bib, norm_doi, norm_title, plain
 
 PRIMARY = b"""% header comment
 @inproceedings{kara2024dynamic,
@@ -143,3 +145,48 @@ def test_secondary_edition_with_shared_title_is_kept(cfg):
     assert {"ietf-moq-transport-22", "zengin-moq-ssts-backpressure-00"} <= set(bib.entries)
     assert ("fetched.bib", "again-23", "same title as draft-moqt") in bib.skipped
     assert bib.get("ietf-moq-transport-22").edition_id == "draft-ietf-moq-transport-22"
+
+
+# --- insert_entries ---------------------------------------------------------------------
+
+SORTED = """% header line
+% second header line
+
+@misc{beta2020b,
+    title = {B}
+}
+
+@ieeetranbstctl{BSTcontrol,
+    CTLuse_forced_etal = "yes"
+}
+
+@misc{delta2020d,
+    title = {D}
+}
+"""
+
+
+def test_insert_entries_keeps_every_other_byte_and_sorts_by_casefolded_key(cfg):
+    put(cfg, "references.bib", SORTED.encode())
+    insert_entries(cfg.library_dir / "references.bib",
+                   ["@misc{Charlie2020c,\n    title = {C}\n}", "@misc{alpha2020a,\n    title = {A}\n}",
+                    "@misc{echo2020e,\n    title = {E}\n}"])
+    text = (cfg.library_dir / "references.bib").read_text()
+    assert text == SORTED.replace("@misc{beta", "@misc{alpha2020a,\n    title = {A}\n}\n\n@misc{beta").replace(
+        "@misc{delta", "@misc{Charlie2020c,\n    title = {C}\n}\n\n@misc{delta") + "\n@misc{echo2020e,\n    title = {E}\n}\n"
+    keys = [e.key for e in load_bib(cfg.library_dir).entries.values()]
+    assert sorted(keys, key=str.casefold) == sorted(["alpha2020a", "beta2020b", "Charlie2020c", "delta2020d", "echo2020e"],
+                                                    key=str.casefold)
+
+
+def test_insert_entries_creates_a_missing_file(cfg):
+    path = cfg.library_dir / "references.bib"
+    insert_entries(path, ["@misc{b1,\n    title = {B}\n}", "@misc{a1,\n    title = {A}\n}"])
+    assert path.read_text() == "@misc{a1,\n    title = {A}\n}\n\n@misc{b1,\n    title = {B}\n}\n"
+
+
+def test_insert_entries_refuses_a_key_that_exists_in_another_case(cfg):
+    put(cfg, "references.bib", SORTED.encode())
+    with pytest.raises(ValueError, match="Beta2020B"):
+        insert_entries(cfg.library_dir / "references.bib", ["@misc{Beta2020B,\n    title = {X}\n}"])
+    assert (cfg.library_dir / "references.bib").read_text() == SORTED

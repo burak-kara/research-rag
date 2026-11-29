@@ -147,8 +147,9 @@ Every `.bib` file under `library/` is read on demand (no re-index needed after a
 - `library/references.bib` is primary. Keep it deduplicated: one entry per key, one key per work.
 - Other `.bib` files (for example a thesis's references) only add works whose key, DOI and title are
   all new. Their other entries are skipped, so an old copy cannot revive a merged key.
-- `library/fetched.bib` is written by `research-rag meta --apply` with entries from Crossref, arXiv and the
-  IETF datatracker. Edit it freely.
+- `research-rag meta --apply` inserts new entries from Crossref, arXiv and the IETF datatracker into
+  `references.bib`, each at its place in key order (case-insensitive). The rest of the file stays
+  byte-for-byte, and a key the file already has in any case is never added again.
 - A document's manifest `bibkey` links it to its entry. `research-rag scan` ignores `.bib` files.
 
 ## Citation format

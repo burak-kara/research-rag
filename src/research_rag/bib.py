@@ -7,7 +7,9 @@ uncleaned copy can never revive an alias key that the primary merged away.
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import unicodedata
 import warnings
 from dataclasses import dataclass, field
@@ -232,3 +234,42 @@ def load_bib(library_dir: Path) -> BibIndex:
         _parse_into(index, p, library_dir, primary=p.name == PRIMARY and p.parent == library_dir)
     _cache[library_dir] = (stamp, index)
     return index
+
+
+_BLOCK_START = re.compile(r"^@", re.MULTILINE)
+_BLOCK_KEY = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
+
+
+def insert_entries(path: Path, entries: list[str]) -> None:
+    """Insert entry texts into a `.bib` file, each before the first entry whose key sorts after it.
+
+    Keys compare with `str.casefold`. Every byte of the existing file stays as it is; the file is
+    replaced atomically. A key that the file already has, in any case, raises `ValueError`.
+    """
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    for new in entries:
+        m = _BLOCK_KEY.match(new)
+        if m is None:
+            raise ValueError(f"not a BibTeX entry: {new[:60]!r}")
+        key = m.group(1).casefold()
+        at = None
+        for start in (b.start() for b in _BLOCK_START.finditer(text)):
+            if (k := _BLOCK_KEY.match(text, start)) is None:
+                continue  # @string, @preamble, @comment
+            if k.group(1).casefold() == key:
+                raise ValueError(f"{path.name} already has key {k.group(1)}: {m.group(1)}")
+            if at is None and k.group(1).casefold() > key:
+                at = start
+        if at is not None:
+            text = f"{text[:at]}{new}\n\n{text[at:]}"
+        else:
+            text = (text if not text or text.endswith("\n") else text + "\n") + ("\n" if text else "") + new + "\n"
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, path.stat().st_mode & 0o7777 if path.exists() else 0o644)  # mkstemp makes it 0600
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise

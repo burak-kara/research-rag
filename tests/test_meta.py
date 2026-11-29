@@ -7,7 +7,7 @@ from conftest import put
 from research_rag import cli
 from research_rag.bib import load_bib
 from research_rag.manifest import Entry, Manifest
-from research_rag.meta import (FETCHED_BIB, Registry, discover_ids, format_cite_as, match_bib, propose, run_meta)
+from research_rag.meta import (Registry, discover_ids, format_cite_as, match_bib, propose, run_meta)
 
 
 def entry(id="p", path="papers/p.pdf", title=None, cite_as=None, type="paper", origin=None, edition=None, **kw):
@@ -276,14 +276,29 @@ def test_dry_run_writes_nothing_and_apply_writes(cfg, bib):
     assert r.applied == ["fuzzy"] and Manifest.load(cfg).by_id("fuzzy").cite_as == "Kara 2023x"
 
 
-def test_apply_appends_network_entries_to_fetched_bib(cfg, bib):
+def test_apply_inserts_network_entries_into_references_bib(cfg, bib):
     _manifest(cfg, entry(id="3098822-3098843", title="Neural Adaptive Video Streaming with Pensieve",
                          cite_as="Mao et al. 2017"))
     t = transport({"https://api.crossref.org/works/10.1145/3098822.3098843/transform": httpx.Response(200, text=CROSSREF_BIB),
                    "https://api.crossref.org/works/10.1145/3098822.3098843": httpx.Response(200, json=CROSSREF)})
+    path = cfg.library_dir / "references.bib"
+    run_meta(cfg, transport=t)
+    assert path.read_bytes() == BIB  # a dry run leaves the file alone
     run_meta(cfg, apply=True, transport=t)
-    assert load_bib(cfg.library_dir).get("mao2017neural").source == FETCHED_BIB
+    new = load_bib(cfg.library_dir).get("mao2017neural")
+    assert new.source == "references.bib" and not (cfg.library_dir / "fetched.bib").exists()
+    assert path.read_text().replace(new.text + "\n\n", "", 1).encode() == BIB  # every other byte is unchanged
+    assert path.read_text().index("{mao2017neural,") < path.read_text().index("@misc{spiteri2016bola")  # first key after it
     assert run_meta(cfg, transport=t).proposals == []  # complete entries are not re-proposed
+
+
+def test_new_key_that_differs_only_in_case_gets_a_number(cfg):
+    put(cfg, "references.bib", b"@misc{Mao2017Neural,\n    title = {Other Work}\n}\n")
+    _manifest(cfg, entry(id="p", title="Neural Adaptive Video Streaming with Pensieve", doi="10.1145/3098822.3098843"))
+    t = transport({"https://api.crossref.org/works/10.1145/3098822.3098843": httpx.Response(200, json=CROSSREF)})
+    r = run_meta(cfg, transport=t, apply=True)
+    assert r.proposals[0].bibkey == "mao2017neural2"
+    assert [e.key for e in load_bib(cfg.library_dir).entries.values()] == ["Mao2017Neural", "mao2017neural2"]
 
 
 def test_own_work_is_never_title_searched_unless_named(cfg):
@@ -373,7 +388,7 @@ def test_two_documents_of_one_work_share_one_new_entry(cfg, bib):
                     doi="10.1145/3098822.3098843"))
     r = run_meta(cfg, transport=t, apply=True)
     assert [p.bibkey for p in r.proposals] == ["mao2017neural", "mao2017neural"]
-    assert (cfg.library_dir / FETCHED_BIB).read_text().count("@") == 1
+    assert (cfg.library_dir / "references.bib").read_bytes().count(b"@") == BIB.count(b"@") + 1
 
 
 def test_network_hit_with_a_known_title_links_the_existing_entry(bib):
@@ -405,3 +420,41 @@ def test_undated_datatracker_edition_takes_the_date_from_the_draft(bib):
     assert p.year == "2026" and "year   = 2026" in p.new_bibtex and "month  = jun" in p.new_bibtex
     assert "day" not in p.new_bibtex
     assert "title  = {{MOQT Streaming Format}}" in p.new_bibtex  # case protection survives
+
+
+# --- propose: lookup order and fallbacks --------------------------------------------------
+
+def test_offline_without_a_bib_match_only_notes_it():
+    p = propose(entry(title="Unmatched work"), load_bib_empty(), None)
+    assert (p.source, p.bibkey, p.notes) == (None, None, ["no BibTeX match (offline)"])
+
+
+def test_draft_with_no_datatracker_record_and_no_identifier_is_not_found():
+    t = transport({})
+    e = entry(id="draft-x-y-01", path="ietf-drafts/draft-x-y-01.txt", type="ietf-draft", title="X Y")
+    p = propose(e, load_bib_empty(), Registry(t))
+    assert (p.source, p.bibkey, p.notes) == (None, None, ["no BibTeX match and no identifier"])
+    assert t.calls == ["https://datatracker.ietf.org/doc/draft-x-y/01/bibtex/"]
+
+
+def test_crossref_miss_falls_through_to_the_next_doi():
+    t = transport({"https://api.crossref.org/works/10.1145/3098822.3098843": httpx.Response(200, json=CROSSREF)})
+    e = entry(title="Neural Adaptive Video Streaming with Pensieve", doi="10.1000/miss",
+              origin="https://doi.org/10.1145/3098822.3098843")
+    p = propose(e, load_bib_empty(), Registry(t))
+    assert (p.source, p.bibkey, p.certain) == ("crossref:origin", "mao2017neural", True)
+
+
+def test_every_identifier_missing_lists_them_all():
+    e = entry(title="Some title", doi="10.1000/miss", origin="https://arxiv.org/abs/1601.06748")
+    p = propose(e, load_bib_empty(), Registry(transport({}), arxiv_delay=0))
+    assert (p.source, p.bibkey, p.notes) == (None, None, ["not found: 10.1000/miss, 1601.06748"])
+
+
+def test_arxiv_hit_with_default_title_is_certain_and_builds_an_entry():
+    t = transport({"https://export.arxiv.org/api/query": httpx.Response(200, content=ARXIV)})
+    p = propose(entry(path="papers/1601.06748.pdf"), load_bib_empty(), Registry(t, arxiv_delay=0))
+    assert (p.source, p.bibkey, p.certain, p.notes) == ("arxiv", "spiteri2016bola", True, [])
+    assert p.title == "BOLA: Near-Optimal Bitrate Adaptation for Online Videos"
+    assert p.cite_as == "Spiteri and Urgaonkar 2016"
+    assert "eprint        = {1601.06748}" in p.new_bibtex and "archiveprefix = {arXiv}" in p.new_bibtex
