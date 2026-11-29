@@ -103,6 +103,8 @@ uv run research-rag fetch --key KEY --download
 ```
 
 Sources are arXiv, the IETF archive, the RFC Editor and OpenAlex's open-access locations for a DOI.
+OpenAlex allows casual use with no key; set `RESEARCH_RAG_OPENALEX_KEY` to a free key (openalex.org →
+Settings → API key) for 10× the daily budget. The key is sent only to OpenAlex.
 A file is kept only if it is a real PDF (or plain-text draft) and its first page carries at least 80%
 of the title's words. Paywalled works, and open-access copies whose site refuses scripts, are listed
 as `manual` with their link. Websites, repositories and books are listed as `not-a-document`.

@@ -163,3 +163,50 @@ def test_title_coverage():
 def test_cli_fetch_unknown_key_exits_2(lib, capsys):
     assert cli.main(["fetch", "--key", "nope"]) == 2
     assert "unknown BibTeX key" in capsys.readouterr().err
+
+
+def _resolver(handler, monkeypatch, key=None):
+    from research_rag.fetch import Resolver
+    if key:
+        monkeypatch.setenv("RESEARCH_RAG_OPENALEX_KEY", key)
+    else:
+        monkeypatch.delenv("RESEARCH_RAG_OPENALEX_KEY", raising=False)
+    return Resolver(httpx.MockTransport(handler))
+
+
+def _paper(lib, key="huang2014bba"):
+    return load_bib(lib.library_dir).get(key)
+
+
+@pytest.mark.parametrize("response, error", [
+    (httpx.Response(404), None),
+    (httpx.Response(429), "RESEARCH_RAG_OPENALEX_KEY"),
+    (httpx.Response(500), "HTTP 500"),
+    (httpx.Response(200, text="not json"), "malformed"),
+])
+def test_openalex_failures_give_no_source(lib, monkeypatch, response, error):
+    r = _resolver(lambda req: response, monkeypatch)
+    assert r.resolve(_paper(lib)) is None
+    assert (r.errors == []) if error is None else (error in r.errors[0])
+
+
+def test_openalex_timeout_is_recorded(lib, monkeypatch):
+    def boom(req):
+        raise httpx.ConnectTimeout("slow", request=req)
+    r = _resolver(boom, monkeypatch)
+    assert r.resolve(_paper(lib)) is None and "ConnectTimeout" in r.errors[0]
+
+
+def test_openalex_key_goes_only_to_openalex(lib, monkeypatch):
+    seen = {}
+
+    def handler(req):
+        seen[req.url.host] = req.headers.get("authorization")
+        if req.url.host == "api.openalex.org":
+            return oa("https://oa.example/bba.pdf")
+        return httpx.Response(200, content=b"%PDF-1.4")
+
+    r = _resolver(handler, monkeypatch, key="k123")
+    src = r.resolve(_paper(lib))
+    r.download(src.url, lib.library_dir / "x.pdf")
+    assert seen == {"api.openalex.org": "Bearer k123", "oa.example": None}

@@ -7,6 +7,7 @@ are listed for a manual download. Only public identifiers are sent.
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import time
@@ -68,6 +69,9 @@ class Resolver:
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self._client = httpx.Client(transport=transport, timeout=30, follow_redirects=True, headers=_UA)
         self.errors: list[str] = []
+        # Optional free key: 10x the keyless daily budget. Sent only to OpenAlex, never to a PDF host.
+        key = os.environ.get("RESEARCH_RAG_OPENALEX_KEY")
+        self._openalex_headers = {"Authorization": f"Bearer {key}"} if key else {}
 
     def close(self) -> None:
         self._client.close()
@@ -75,12 +79,15 @@ class Resolver:
     def _openalex(self, doi: str) -> str | None:
         try:
             resp = self._client.get(f"https://api.openalex.org/works/doi:{doi}",
-                                    params={"select": "best_oa_location,locations"})
+                                    params={"select": "best_oa_location,locations"},
+                                    headers=self._openalex_headers)
         except httpx.HTTPError as exc:
             self.errors.append(f"openalex {doi}: {type(exc).__name__}")
             return None
         if resp.status_code != 200:
-            if resp.status_code != 404:
+            if resp.status_code == 429:
+                self.errors.append(f"openalex {doi}: HTTP 429, rate limit or daily budget; set RESEARCH_RAG_OPENALEX_KEY")
+            elif resp.status_code != 404:
                 self.errors.append(f"openalex {doi}: HTTP {resp.status_code}")
             return None
         try:
