@@ -1,9 +1,10 @@
+import re
 from types import SimpleNamespace
 
 import pytest
 
 from research_rag import cli
-from research_rag.evaluate import Question, load_questions, run_eval
+from research_rag.evaluate import Place, Question, load_questions, run_eval
 from conftest import DownEmbedder, FakeEmbedder
 
 
@@ -22,35 +23,35 @@ class StubSearcher:
 
 
 def test_section_prefix_counts_as_hit():
-    r = run_eval(StubSearcher({"q1": [hit("iso", "8.8.12")]}), [Question("q1", "iso", "8.8", "seed")])
+    r = run_eval(StubSearcher({"q1": [hit("iso", "8.8.12")]}), [Question.single("q1", "iso", "8.8", "seed")])
     assert r.section_recall == 1.0 and r.doc_recall == 1.0
 
 
 def test_wrong_doc_is_miss():
-    r = run_eval(StubSearcher({"q1": [hit("other", "8.8")]}), [Question("q1", "iso", "8.8", "seed")])
+    r = run_eval(StubSearcher({"q1": [hit("other", "8.8")]}), [Question.single("q1", "iso", "8.8", "seed")])
     assert r.doc_recall == 0.0 and r.misses == [("q1", ["other"])]
 
 
 def test_null_section_only_counts_for_doc():
-    r = run_eval(StubSearcher({"q": [hit("p", None)]}), [Question("q", "p", None, "user")])
+    r = run_eval(StubSearcher({"q": [hit("p", None)]}), [Question.single("q", "p", None, "user")])
     assert r.doc_recall == 1.0 and r.section_recall == 1.0
 
 
 def test_section_prefix_requires_dot_boundary():
-    r = run_eval(StubSearcher({"q": [hit("iso", "8.80")]}), [Question("q", "iso", "8.8", "seed")])
+    r = run_eval(StubSearcher({"q": [hit("iso", "8.80")]}), [Question.single("q", "iso", "8.8", "seed")])
     assert r.doc_recall == 1.0 and r.section_recall == 0.0
     assert r.misses == [("q", ["iso"])]
 
 
 def test_section_hit_must_be_in_expected_doc():
     r = run_eval(StubSearcher({"q": [hit("other", "8.8"), hit("iso", "1")]}),
-                 [Question("q", "iso", "8.8", "seed")])
+                 [Question.single("q", "iso", "8.8", "seed")])
     assert r.doc_recall == 1.0 and r.section_recall == 0.0
 
 
 def test_mixed_denominators_and_k():
     s = StubSearcher({"a": [hit("d", "1")], "b": [hit("d", None)], "c": []})
-    qs = [Question("a", "d", "1", "seed"), Question("b", "d", None, "user"), Question("c", "d", "2", "seed")]
+    qs = [Question.single("a", "d", "1", "seed"), Question.single("b", "d", None, "user"), Question.single("c", "d", "2", "seed")]
     r = run_eval(s, qs, k=3)
     assert r.n == 3 and s.k == 3
     assert r.doc_recall == pytest.approx(2 / 3) and r.section_recall == 0.5
@@ -61,7 +62,7 @@ def test_load_questions(tmp_path):
     p = tmp_path / "q.yaml"
     p.write_text("questions:\n  - {q: x, doc_id: d, section: '1.2', source: seed}\n"
                  "  - {q: y, doc_id: e, section: null, source: user}\n")
-    assert load_questions(p) == [Question("x", "d", "1.2", "seed"), Question("y", "e", None, "user")]
+    assert load_questions(p) == [Question.single("x", "d", "1.2", "seed"), Question.single("y", "e", None, "user")]
 
 
 def test_load_questions_empty(tmp_path):
@@ -135,7 +136,7 @@ def test_load_questions_rejects_malformed(tmp_path, body, needle):
 def test_int_section_is_coerced(tmp_path):
     p = tmp_path / "q.yaml"
     p.write_text("questions:\n  - {q: x, doc_id: d, section: 4, source: seed}\n")
-    assert load_questions(p)[0].section == "4"
+    assert load_questions(p)[0].expected == ((Place("d", "4"),),)
 
 
 @pytest.mark.parametrize("body", ["questions: [unclosed\n", None])
@@ -173,7 +174,7 @@ def test_section_match_uses_every_covered_section():
     from research_rag.evaluate import Question, run_eval
     hit = SimpleNamespace(doc_id="rfc9221", section="5.3", sections=["5.3", "5.4"])
     s = SimpleNamespace(search=lambda q, k: [hit])
-    r = run_eval(s, [Question("q", "rfc9221", "5.4", "seed")], k=3)
+    r = run_eval(s, [Question.single("q", "rfc9221", "5.4", "seed")], k=3)
     assert r.section_recall == 1.0
 
 
@@ -184,8 +185,8 @@ def test_mrr_and_recall_at_n_from_known_ranks():
         "c": [hit("d", "9"), hit("d", "2.1")],                  # rank 2: section 2 is covered by 2.1
         "e": [hit("x", None)],                                  # no answer
     })
-    qs = [Question("a", "d", "1", "seed"), Question("b", "d", None, "seed"),
-          Question("c", "d", "2", "seed"), Question("e", "d", None, "seed")]
+    qs = [Question.single("a", "d", "1", "seed"), Question.single("b", "d", None, "seed"),
+          Question.single("c", "d", "2", "seed"), Question.single("e", "d", None, "seed")]
     r = run_eval(s, qs)
     assert r.ranks == [1, 3, 2, None]
     assert r.mrr == pytest.approx((1 + 1 / 3 + 1 / 2) / 4)
@@ -206,3 +207,30 @@ def test_cli_eval_questions_path_is_read_from_research_rag_home(cfg, monkeypatch
     monkeypatch.chdir(tmp_path.parent)  # the current directory must not matter
     assert cli.main(["eval", "--questions", "eval/extra.yaml"]) == 0
     assert "no questions in eval/extra.yaml" in capsys.readouterr().out
+
+
+def test_load_expected_groups(tmp_path):
+    p = tmp_path / "q.yaml"
+    p.write_text("questions:\n  - q: x\n    expected:\n"
+                 "      - [{doc_id: a, section: '7'}]\n"
+                 "      - [{doc_id: b-05}, {doc_id: b-03, section: 3}]\n    source: seed\n")
+    assert load_questions(p) == [Question("x", ((Place("a", "7"),), (Place("b-05"), Place("b-03", "3"))), "seed")]
+
+
+@pytest.mark.parametrize("body, needle", [
+    ("{q: x, doc_id: d, expected: [[{doc_id: d}]], source: seed}", "question 1: give doc_id or expected, not both"),
+    ("{q: x, section: '1', expected: [[{doc_id: d}]], source: seed}", "question 1: section goes inside expected"),
+    ("{q: x, expected: [], source: seed}", "question 1: expected must be a non-empty list of groups"),
+    ("{q: x, expected: [[]], source: seed}", "question 1: expected group 1 must be a non-empty list"),
+    ("{q: x, expected: [[{section: '1'}]], source: seed}",
+     "question 1: expected group 1 place 1: missing field 'doc_id'"),
+    ("{q: x, expected: [[{doc_id: d, section: 8.1}]], source: seed}",
+     "question 1: expected group 1 place 1: section must be a quoted string"),
+])
+def test_load_expected_rejects_malformed(tmp_path, body, needle):
+    from research_rag.evaluate import QuestionsError
+
+    p = tmp_path / "q.yaml"
+    p.write_text(f"questions:\n  - {body}\n")
+    with pytest.raises(QuestionsError, match=re.escape(needle)):
+        load_questions(p)

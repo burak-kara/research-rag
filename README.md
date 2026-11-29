@@ -173,6 +173,20 @@ is omitted when there is neither. Pages use the printed page label when the PDF 
   source: user                         # seed = shipped with the repo, user = yours
 ```
 
+When the answer is in several places, give `expected` instead of `doc_id` and `section`. It is a list of
+groups: every group is required, and any one place in a group satisfies it (for example, any edition of a draft):
+
+```yaml
+- q: "How does content steering work in HLS and DASH?"
+  expected:
+    - [{doc_id: draft-pantos-hls-rfc8216bis-22, section: "7"}]
+    - [{doc_id: draft-pantos-content-steering-05}, {doc_id: draft-pantos-content-steering-03}]
+    - [{doc_id: dash-content-steering, section: "5"}]
+  source: user
+```
+
+`doc_id` plus `section` is shorthand for one group with one place.
+
 Verify the expected location by reading the stored chunk before adding a question. Pass bars:
 doc recall >= 0.95, section recall >= 0.80. Add your own questions with `source: user`; do not tune
 the chunker toward them beyond one pass.

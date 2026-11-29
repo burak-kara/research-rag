@@ -12,12 +12,23 @@ DOC_BAR = 0.95
 SECTION_BAR = 0.80
 
 
+@dataclass(frozen=True)
+class Place:
+    """Where an answer is: a document and, optionally, a section (prefix match)."""
+    doc_id: str
+    section: str | None = None
+
+
 @dataclass
 class Question:
     q: str
-    doc_id: str
-    section: str | None
+    # Every group is required; any one place in a group satisfies it.
+    expected: tuple[tuple[Place, ...], ...]
     source: Literal["seed", "user"]
+
+    @classmethod
+    def single(cls, q: str, doc_id: str, section: str | None, source: Literal["seed", "user"]) -> "Question":
+        return cls(q, ((Place(doc_id, section),),), source)
 
 
 @dataclass
@@ -55,26 +66,61 @@ class QuestionsError(ValueError):
     """Malformed eval/questions.yaml."""
 
 
+def _parse_section(where: str, section: object) -> str | None:
+    if isinstance(section, float):
+        raise QuestionsError(f'{where}: section must be a quoted string (e.g. "8.10"), got {section}')
+    if isinstance(section, int) and not isinstance(section, bool):
+        return str(section)
+    if section is not None and not isinstance(section, str):
+        raise QuestionsError(f"{where}: section must be a quoted string or null, got {section!r}")
+    return section
+
+
+def _parse_place(where: str, entry: object) -> Place:
+    if not isinstance(entry, dict):
+        raise QuestionsError(f"{where}: must be a mapping")
+    if "doc_id" not in entry:
+        raise QuestionsError(f"{where}: missing field 'doc_id'")
+    if not isinstance(entry["doc_id"], str):
+        raise QuestionsError(f"{where}: doc_id must be a string, got {entry['doc_id']!r}")
+    return Place(entry["doc_id"], _parse_section(where, entry.get("section")))
+
+
+def _parse_expected(where: str, groups: object) -> tuple[tuple[Place, ...], ...]:
+    if not isinstance(groups, list) or not groups:
+        raise QuestionsError(f"{where}: expected must be a non-empty list of groups")
+    parsed = []
+    for g, group in enumerate(groups, start=1):
+        if not isinstance(group, list) or not group:
+            raise QuestionsError(f"{where}: expected group {g} must be a non-empty list of places")
+        parsed.append(tuple(_parse_place(f"{where}: expected group {g} place {p}", place)
+                            for p, place in enumerate(group, start=1)))
+    return tuple(parsed)
+
+
 def _parse_question(i: int, entry: object) -> Question:
     where = f"question {i}"
     if not isinstance(entry, dict):
         raise QuestionsError(f"{where}: must be a mapping")
-    for field in ("q", "doc_id", "source"):
-        if field not in entry:
-            raise QuestionsError(f"{where}: missing field '{field}'")
-    for field in ("q", "doc_id"):
-        if not isinstance(entry[field], str):
-            raise QuestionsError(f"{where}: {field} must be a string, got {entry[field]!r}")
+    if "q" not in entry:
+        raise QuestionsError(f"{where}: missing field 'q'")
+    if "doc_id" in entry and "expected" in entry:
+        raise QuestionsError(f"{where}: give doc_id or expected, not both")
+    if "expected" in entry and "section" in entry:
+        raise QuestionsError(f"{where}: section goes inside expected, next to its doc_id")
+    if "doc_id" not in entry and "expected" not in entry:
+        raise QuestionsError(f"{where}: missing field 'doc_id' (or 'expected')")
+    if "source" not in entry:
+        raise QuestionsError(f"{where}: missing field 'source'")
+    if not isinstance(entry["q"], str):
+        raise QuestionsError(f"{where}: q must be a string, got {entry['q']!r}")
     if entry["source"] not in ("seed", "user"):
         raise QuestionsError(f"{where}: source must be 'seed' or 'user', got {entry['source']!r}")
-    section = entry.get("section")
-    if isinstance(section, float):
-        raise QuestionsError(f'{where}: section must be a quoted string (e.g. "8.10"), got {section}')
-    if isinstance(section, int) and not isinstance(section, bool):
-        section = str(section)
-    elif section is not None and not isinstance(section, str):
-        raise QuestionsError(f"{where}: section must be a quoted string or null, got {section!r}")
-    return Question(q=entry["q"], doc_id=entry["doc_id"], section=section, source=entry["source"])
+    if "expected" in entry:
+        expected = _parse_expected(where, entry["expected"])
+    else:
+        expected = ((_parse_place(where, entry),),)
+    return Question(q=entry["q"], expected=expected, source=entry["source"])
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -103,8 +149,8 @@ def _covers(h, section: str) -> bool:
     return any(_section_matches(s, section) for s in (getattr(h, "sections", None) or [h.section]))
 
 
-def _is_answer(h, question: Question) -> bool:
-    return h.doc_id == question.doc_id and (question.section is None or _covers(h, question.section))
+def _is_answer(h, place: Place) -> bool:
+    return h.doc_id == place.doc_id and (place.section is None or _covers(h, place.section))
 
 
 def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
@@ -116,12 +162,13 @@ def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
         start = time.perf_counter()
         hits = searcher.search(question.q, k=k)
         latencies.append(time.perf_counter() - start)
-        doc_ok = any(h.doc_id == question.doc_id for h in hits)
+        place = question.expected[0][0]  # Task 2 generalises this to every group
+        doc_ok = any(h.doc_id == place.doc_id for h in hits)
         doc_hits += doc_ok
-        rank = next((i for i, h in enumerate(hits, start=1) if _is_answer(h, question)), None)
+        rank = next((i for i, h in enumerate(hits, start=1) if _is_answer(h, place)), None)
         ranks.append(rank)
         section_ok = True
-        if question.section is not None:
+        if place.section is not None:
             section_total += 1
             section_ok = rank is not None
             section_hits += section_ok
