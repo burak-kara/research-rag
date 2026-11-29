@@ -18,6 +18,11 @@ uv sync
 Environment overrides: `RESEARCH_RAG_HOME` (repo root; required when running outside it), `RESEARCH_RAG_OLLAMA_URL`
 (default `http://localhost:11434`), `RESEARCH_RAG_MODEL` (default `embeddinggemma-2`).
 
+Keys and settings can live in `$RESEARCH_RAG_HOME/.env` instead of the shell (`cp .env.example .env`; `.env`
+is gitignored). `research-rag` and `research-rag-mcp` read it at startup, from the research-rag home only, never from the
+current directory. A variable already set in the environment wins, and a blank value counts as unset.
+`RESEARCH_RAG_HOME` itself cannot be set there.
+
 ## Library layout
 
 Documents live under `library/`, in any folder structure you like (`papers/`, `specs/`,
@@ -100,7 +105,7 @@ uv run research-rag meta --title-search     # send titles to Crossref when no id
 
 Only public identifiers (DOI, arXiv id, draft name) are sent by default. `--title-search` sends
 titles, but never for documents under `own-work/` unless they are named with `--id`. Set
-`RESEARCH_RAG_CROSSREF_MAILTO` to join Crossref's polite pool. `meta` changes `title` and `cite_as` only
+`RESEARCH_RAG_CROSSREF_MAILTO` (in `.env` or the environment) to join Crossref's polite pool. `meta` changes `title` and `cite_as` only
 where they still hold the scan default, and lists the documents that will re-embed.
 
 Fetch open-access copies of BibTeX works that have no file in the library. It prints a report by
@@ -113,8 +118,8 @@ uv run research-rag fetch --key KEY --download
 ```
 
 Sources are arXiv, the IETF archive, the RFC Editor and OpenAlex's open-access locations for a DOI.
-OpenAlex allows casual use with no key; set `RESEARCH_RAG_OPENALEX_KEY` to a free key (openalex.org →
-Settings → API key) for 10× the daily budget. The key is sent only to OpenAlex.
+OpenAlex allows casual use with no key; put a free key (openalex.org → Settings → API key) in
+`.env` as `RESEARCH_RAG_OPENALEX_KEY` for 10× the daily budget. The key is sent only to OpenAlex.
 A file is kept only if it is a real PDF (or plain-text draft) and its first page carries at least 80%
 of the title's words. Paywalled works, and open-access copies whose site refuses scripts, are listed
 as `manual` with their link. Websites, repositories and books are listed as `not-a-document`.

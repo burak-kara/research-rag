@@ -20,6 +20,7 @@
 - One chunk per `/api/embed` request; `prompt_eval_count` is the chunk's token count (prefix included).
 - Chunk target 400-600 tokens (estimate), hard cap 1,024 tokens including the prefix, measured by Ollama.
 - All paths resolve from `RESEARCH_RAG_HOME` (absolute; defaults to the repo root only when running inside it). Never resolve from the current directory.
+- Secrets and settings go in `$RESEARCH_RAG_HOME/.env` (gitignored; template `.env.example`, committed). Only the entry points load it (`config.load_env_file`); the real environment wins, blank values count as unset, and `RESEARCH_RAG_HOME` cannot be set there. Tests never read the real `.env` unless marked `real_env_file`.
 - Index metadata (model, model digest, dims, both prefixes, chunker version) mismatching the current config triggers a full re-index, never a mixed index.
 - `index/` is gitignored.
 - Documents stay where the user puts them under `library/`. The manifest records each one's POSIX path relative to `library/`. `research-rag scan` registers new files; `library/.ragignore` (gitignore syntax) excludes files from scan.
