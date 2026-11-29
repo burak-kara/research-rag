@@ -85,6 +85,36 @@ def test_scan_is_idempotent_and_reports_missing(cfg):
     assert r.added == [] and r.missing == ["papers/p.pdf"]
 
 
+def test_scan_skips_a_byte_identical_copy_and_reports_it(cfg):
+    put(cfg, "own-work/p.pdf", b"%PDF same"); first = scan(cfg).added[0]
+    put(cfg, "papers/copy.pdf", b"%PDF same")
+    r = scan(cfg)
+    assert r.added == [] and r.duplicates == [("papers/copy.pdf", first.id)]
+    assert [e.path for e in Manifest.load(cfg).entries] == ["own-work/p.pdf"]
+    assert (cfg.library_dir / "papers/copy.pdf").exists()            # reported, never deleted
+
+
+def test_scan_registers_only_the_first_of_two_new_identical_files(cfg):
+    put(cfg, "papers/a.pdf", b"%PDF same"); put(cfg, "papers/b.pdf", b"%PDF same")
+    r = scan(cfg)
+    assert [e.path for e in r.added] == ["papers/a.pdf"] and r.duplicates == [("papers/b.pdf", r.added[0].id)]
+
+
+def test_scan_copy_of_a_missing_file_is_not_a_duplicate(cfg):
+    put(cfg, "papers/old.pdf", b"%PDF same"); scan(cfg)
+    (cfg.library_dir / "papers/old.pdf").rename(cfg.library_dir / "papers/new.pdf")
+    r = scan(cfg)
+    assert [e.path for e in r.added] == ["papers/new.pdf"] and r.duplicates == [] and r.missing == ["papers/old.pdf"]
+
+
+def test_cli_scan_prints_duplicates(cfg, capsys):
+    put(cfg, "papers/a.pdf", b"%PDF same"); scan(cfg)
+    put(cfg, "papers/b.pdf", b"%PDF same")
+    assert cli.main(["scan"]) == 0
+    out = capsys.readouterr().out
+    assert "duplicate: 1" in out and "papers/b.pdf (same bytes as a)" in out
+
+
 def test_scan_lists_unsupported(cfg):
     put(cfg, "papers/notes.docx", b"x")
     assert scan(cfg).unsupported == ["papers/notes.docx"]

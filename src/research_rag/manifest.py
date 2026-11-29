@@ -99,6 +99,7 @@ class ScanReport:
     added: list[Entry] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    duplicates: list[tuple[str, str]] = field(default_factory=list)  # (path, id of the entry with the same bytes)
 
 
 def infer_type(rel_path: str) -> DocType:
@@ -163,7 +164,11 @@ def scan(cfg: Config, *, dry_run: bool = False) -> ScanReport:
         except UnsupportedType:
             report.unsupported.append(rel)
             continue
-        entry = _new_entry(m, rel, _sha256(f), type_, None, None, None, None)
+        sha = _sha256(f)
+        if (same := m.by_sha(sha)) and (lib / same.path).is_file():  # a copy; a moved file falls through
+            report.duplicates.append((rel, same.id))
+            continue
+        entry = _new_entry(m, rel, sha, type_, None, None, None, None)
         m.entries.append(entry)
         report.added.append(entry)
     report.missing = [e.path for e in m.entries if not (lib / e.path).is_file()]

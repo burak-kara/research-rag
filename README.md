@@ -46,7 +46,8 @@ next to their compiled PDF, or non-research files.
 
 All commands run as `uv run research-rag <command>`.
 
-Register files already placed under `library/` (add `--dry-run` to preview):
+Register files already placed under `library/` (add `--dry-run` to preview). A byte-identical copy of a
+registered document is listed as `duplicate` and not registered; the file is left for you to delete:
 
 ```sh
 uv run research-rag scan

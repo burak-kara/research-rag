@@ -31,6 +31,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"missing: {len(report.missing)}")
     for p in report.missing:
         print(f"  {p}")
+    print(f"duplicate: {len(report.duplicates)} (not registered; the file is left in place)")
+    for p, same in report.duplicates:
+        print(f"  {p} (same bytes as {same})")
     return 0
 
 
