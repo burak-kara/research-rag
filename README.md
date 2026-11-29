@@ -77,6 +77,22 @@ Measure retrieval quality against `eval/questions.yaml` (doc recall and section 
 uv run research-rag eval --k 8
 ```
 
+Link documents to BibTeX entries and fill `doi`, `authors`, `year` and `bibkey` in the manifest.
+It prints proposals by default; `--apply` writes them:
+
+```sh
+uv run research-rag meta                    # dry run: .bib files first, then Crossref / arXiv / datatracker
+uv run research-rag meta --apply            # write the verified proposals
+uv run research-rag meta --id ID --apply    # also apply a proposal marked "review" for this document
+uv run research-rag meta --offline          # use only the library's .bib files
+uv run research-rag meta --title-search     # send titles to Crossref when no identifier is found
+```
+
+Only public identifiers (DOI, arXiv id, draft name) are sent by default. `--title-search` sends
+titles, but never for documents under `own-work/` unless they are named with `--id`. Set
+`RESEARCH_RAG_CROSSREF_MAILTO` to join Crossref's polite pool. `meta` changes `title` and `cite_as` only
+where they still hold the scan default, and lists the documents that will re-embed.
+
 If the embedding model, prefixes or chunker version change, the next `research-rag index` rebuilds the whole
 index instead of mixing vectors.
 
@@ -88,7 +104,20 @@ claude mcp list   # research-rag should show as connected
 ```
 
 Tools exposed: `search` (hybrid, optional `doc_ids` and `doc_types` filters), `expand` (neighbouring
-chunks of a hit) and `list_documents`.
+chunks of a hit), `list_documents`, and `bibtex` (look up entries by key, DOI or title/author words,
+including works that have no file in the library). Search results carry each hit's `bibkey` and one
+`bibtex` map with those entries.
+
+## BibTeX
+
+Every `.bib` file under `library/` is read on demand (no re-index needed after an edit):
+
+- `library/references.bib` is primary. Keep it deduplicated: one entry per key, one key per work.
+- Other `.bib` files (for example a thesis's references) only add works whose key, DOI and title are
+  all new. Their other entries are skipped, so an old copy cannot revive a merged key.
+- `library/fetched.bib` is written by `research-rag meta --apply` with entries from Crossref, arXiv and the
+  IETF datatracker. Edit it freely.
+- A document's manifest `bibkey` links it to its entry. `research-rag scan` ignores `.bib` files.
 
 ## Citation format
 
