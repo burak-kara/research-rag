@@ -106,6 +106,16 @@ class BibEntry:
     def families(self) -> list[str]:
         return [family_name(a) for a in self.authors]
 
+    @property
+    def edition_id(self) -> str | None:
+        """'draft-x-y-23' or 'rfc 9000' when the entry names one Internet-Draft edition or RFC."""
+        hay = " ".join(self.fields.get(f, "") for f in ("number", "note", "howpublished", "url", "series")).lower()
+        if m := re.search(r"(draft-[a-z0-9-]+?)(?:-|/)(\d{2})(?![\w-])", hay):
+            return f"{m.group(1)}-{m.group(2)}"
+        if m := re.search(r"\brfc\s*(\d+)\b", hay):
+            return f"rfc {m.group(1)}"
+        return None
+
 
 def _arxiv_id(fields: dict[str, str]) -> str | None:
     if fields.get("archiveprefix", "").lower() == "arxiv" and (m := re.search(r"\d{4}\.\d{4,5}", fields.get("eprint", ""))):
@@ -149,7 +159,9 @@ class BibIndex:
         if e.doi and e.doi in self._doi:
             return f"same DOI as {self._doi[e.doi]}"
         if (t := norm_title(e.title)) and t in self._title:
-            return f"same title as {self._title[t]}"
+            other = self.entries[self._title[t]]
+            if e.edition_id is None or e.edition_id == other.edition_id:  # editions share titles
+                return f"same title as {other.key}"
         return None
 
     def get(self, key: str) -> BibEntry | None:

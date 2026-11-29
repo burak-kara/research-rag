@@ -386,7 +386,8 @@ def propose(entry: Entry, bib: BibIndex, registry: Registry | None, *, title_sea
         p.notes.append("not found: " + ", ".join([d for d, _ in ids.dois] + ([ids.arxiv] if ids.arxiv else []))
                        if ids.dois or ids.arxiv else "no BibTeX match and no identifier")
         return p
-    known = bib.by_doi(work.doi) or bib.by_arxiv(work.arxiv)
+    known = bib.by_doi(work.doi) or bib.by_arxiv(work.arxiv) or \
+        (bib.by_title(work.title) if p.source != "datatracker" else None)  # draft editions share titles
     if known is None and fetched is not None:
         known_key = fetched.get(work.doi or "") or fetched.get(f"arxiv:{work.arxiv}" if work.arxiv else "")
     else:

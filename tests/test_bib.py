@@ -115,3 +115,31 @@ def test_names_and_normalisation():
     assert norm_title(plain("Caf{\\'e}")) == norm_title("Café") == "cafe"
     assert norm_doi("https://doi.org/10.1145/3593908.3593944.") == "10.1145/3593908.3593944"
     assert norm_doi("no doi here") is None
+
+
+def test_secondary_edition_with_shared_title_is_kept(cfg):
+    put(cfg, "references.bib", b"""@misc{draft-moqt,
+    note  = {Internet-Draft draft-ietf-moq-transport-23},
+    title = {Media over {QUIC} Transport}
+}
+@misc{conf-paper,
+    title = {A Backpressure Algorithm for Track Switching}
+}
+""")
+    put(cfg, "fetched.bib", b"""@techreport{ietf-moq-transport-22,
+    number = {draft-ietf-moq-transport-22},
+    title  = {{Media over QUIC Transport}}
+}
+@techreport{again-23,
+    url   = {https://datatracker.ietf.org/doc/draft-ietf-moq-transport/23/},
+    title = {Media over QUIC Transport}
+}
+@techreport{zengin-moq-ssts-backpressure-00,
+    number = {draft-zengin-moq-ssts-backpressure-00},
+    title  = {A Backpressure Algorithm for Track Switching}
+}
+""")
+    bib = load_bib(cfg.library_dir)
+    assert {"ietf-moq-transport-22", "zengin-moq-ssts-backpressure-00"} <= set(bib.entries)
+    assert ("fetched.bib", "again-23", "same title as draft-moqt") in bib.skipped
+    assert bib.get("ietf-moq-transport-22").edition_id == "draft-ietf-moq-transport-22"

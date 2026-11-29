@@ -149,7 +149,7 @@ def test_metadata_fields_are_optional_and_round_trip(cfg):
     assert not {"doi", "authors", "year", "bibkey"} & set(raw)  # old manifests stay unchanged
     m = Manifest.load(cfg)
     e = m.entries[0]
-    e.doi, e.authors, e.year, e.bibkey = "10.1/x", ["Kara, Burak"], "2024", "kara2024"
+    e.doi, e.authors, e.year, e.bibkey = "10.1000/x", ["Kara, Burak"], "2024", "kara2024"
     m.save()
     again = Manifest.load(cfg).entries[0]
-    assert (again.doi, again.authors, again.year, again.bibkey) == ("10.1/x", ["Kara, Burak"], "2024", "kara2024")
+    assert (again.doi, again.authors, again.year, again.bibkey) == ("10.1000/x", ["Kara, Burak"], "2024", "kara2024")

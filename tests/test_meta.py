@@ -373,3 +373,10 @@ def test_two_documents_of_one_work_share_one_new_entry(cfg, bib):
     r = run_meta(cfg, transport=t, apply=True)
     assert [p.bibkey for p in r.proposals] == ["mao2017neural", "mao2017neural"]
     assert (cfg.library_dir / FETCHED_BIB).read_text().count("@") == 1
+
+
+def test_network_hit_with_a_known_title_links_the_existing_entry(bib):
+    other = {"message": {"DOI": "10.1000/slides", "title": ["Studying Green Video Distribution as a Whole"]}}
+    t = transport({"https://api.crossref.org/works/10.1000/slides": httpx.Response(200, json=other)})
+    p = propose(entry(title="Studying green video distribution as a whole", doi="10.1000/slides"), bib, Registry(t))
+    assert (p.bibkey, p.new_bibtex) == ("kara2023studying", None)
