@@ -116,7 +116,7 @@ def _arxiv_id(fields: dict[str, str]) -> str | None:
     return None
 
 
-def _to_entry(e: Entry, source: str) -> BibEntry:
+def entry_from_block(e: Entry, source: str) -> BibEntry:
     fields = {f.key.lower(): str(f.value).strip() for f in e.fields}
     year = re.search(r"\d{4}", fields.get("year", ""))
     url = fields.get("url", "")
@@ -197,7 +197,7 @@ def _parse_into(index: BibIndex, path: Path, library_dir: Path, primary: bool) -
     for raw in lib.entries:
         if raw.entry_type.lower() in SKIPPED_TYPES:
             continue
-        e = _to_entry(raw, source)
+        e = entry_from_block(raw, source)
         if primary:
             index._add(e)
         elif reason := index._clash(e):

@@ -12,6 +12,7 @@ from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
+from research_rag.meta import run_meta
 from research_rag.search import Searcher
 from research_rag.store import Store
 
@@ -106,6 +107,35 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0 if result.passed else 4
 
 
+def _cmd_meta(args: argparse.Namespace) -> int:
+    try:
+        report = run_meta(load_config(), ids=args.ids, title_search=args.title_search, apply=args.apply,
+                          offline=args.offline)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for p in report.proposals:
+        changes = [f"{k}={getattr(p, k)!r}" for k in ("title", "cite_as") if getattr(p, k)]
+        status = "ok" if p.certain else "review"
+        print("\t".join([p.id, p.source or "-", p.bibkey or "-", p.doi or "-", p.year or "-", status, *changes]))
+        for note in p.notes:
+            print(f"  note: {note}")
+    linked = [p for p in report.proposals if p.bibkey]
+    print(f"proposals: {len(report.proposals)}, with bibkey: {len(linked)}, "
+          f"review: {sum(not p.certain for p in linked)}, unmatched: {len(report.proposals) - len(linked)}")
+    if reembed := [p.id for p in linked if p.reembeds]:
+        print(f"re-embed on next index ({len(reembed)}): {', '.join(reembed)}")
+    if report.skipped_bib:
+        print(f"bib entries skipped: {len(report.skipped_bib)} (secondary copies of works already in references.bib)")
+    for err in report.errors:
+        print(f"lookup error: {err}", file=sys.stderr)
+    if args.apply:
+        print(f"applied: {len(report.applied)}")
+    else:
+        print("dry run: nothing written (use --apply; review items apply only when named with --id)")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="research-rag", description="Local RAG over a research document library")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -131,6 +161,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="show per-document index status")
     p_status.set_defaults(func=_cmd_status)
+
+    p_meta = sub.add_parser("meta", help="link documents to BibTeX entries and fill doi/authors/year")
+    p_meta.add_argument("--id", dest="ids", action="append", metavar="ID", help="only this document (repeatable)")
+    p_meta.add_argument("--title-search", action="store_true",
+                        help="send titles to Crossref when no identifier is found (never own-work/ unless named)")
+    p_meta.add_argument("--offline", action="store_true", help="use only the library's .bib files")
+    p_meta.add_argument("--apply", action="store_true", help="write the proposals to the manifest")
+    p_meta.set_defaults(func=_cmd_meta)
 
     p_eval = sub.add_parser("eval", help="run eval/questions.yaml and report recall@k")
     p_eval.add_argument("--k", type=int, default=8)
