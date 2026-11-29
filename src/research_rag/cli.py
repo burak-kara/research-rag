@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import get_args
 
@@ -10,10 +11,11 @@ import yaml
 from research_rag.config import ConfigError, load_config
 from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
+from research_rag.fetch import run_fetch
 from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
-from research_rag.fetch import run_fetch
 from research_rag.meta import run_meta
+from research_rag.rerank import make_reranker
 from research_rag.search import Searcher
 from research_rag.store import Store
 
@@ -94,13 +96,18 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return 0
     store = Store(cfg.index_path)
     try:
-        result = run_eval(Searcher(store, make_embedder(cfg)), questions, k=args.k)
+        reranker = make_reranker({**os.environ, "RESEARCH_RAG_RERANK": "1"}) if args.rerank else make_reranker()
+        searcher = Searcher(store, make_embedder(cfg), reranker)
+        result = run_eval(searcher, questions, k=args.k)
     except EmbedError as exc:
         print(exc, file=sys.stderr)
         return 1
     finally:
         store.close()
-    print(f"questions: {result.n} (k={args.k})")
+    if searcher.rerank_error:
+        print(f"error: {searcher.rerank_error}", file=sys.stderr)
+        return 1
+    print(f"questions: {result.n} (k={args.k}, rerank: {reranker.name if reranker else 'off'})")
     print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
     print(f"section recall: {result.section_recall:.3f} (bar {SECTION_BAR:.2f})")
     print(f"MRR: {result.mrr:.3f}   recall@1: {result.recall_at(1):.3f}   recall@3: {result.recall_at(3):.3f}   "
@@ -202,6 +209,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("eval", help="run eval/questions.yaml and report recall@k")
     p_eval.add_argument("--k", type=int, default=8)
+    p_eval.add_argument("--rerank", action="store_true", help="rerank with RESEARCH_RAG_RERANK_MODEL (default bge-reranker-v2-m3)")
     p_eval.set_defaults(func=_cmd_eval)
     return parser
 

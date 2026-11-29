@@ -7,6 +7,7 @@ import numpy as np
 
 from research_rag.citation import format_citation
 from research_rag.embed import Embedder, EmbedError, format_query
+from research_rag.rerank import RERANK_N, Reranker, RerankError, rerank_order
 from research_rag.store import Store
 
 RRF_K = 60
@@ -48,14 +49,18 @@ class Hit:
     page: int | None
     path: str
     sections: list[str] = field(default_factory=list)
+    rerank_score: float | None = None  # cross-encoder score when reranking is on; `score` stays the RRF score
 
 
 class Searcher:
     EMPTY_INDEX_MSG = "Index is empty — run: research-rag index"
 
-    def __init__(self, store: Store, embedder: Embedder):
+    def __init__(self, store: Store, embedder: Embedder, reranker: Reranker | None = None):
         self._store = store
         self._embedder = embedder
+        self._reranker = reranker
+        # Set when the reranker failed; reranking then stays off and search returns the fused order.
+        self.rerank_error: str | None = None
         # (generation, matrix, ids), swapped in one assignment so readers never see a mix
         self._cache: tuple[int, np.ndarray, np.ndarray] | None = None
         self._checked_generation: int | None = None  # generation whose metadata matched
@@ -115,7 +120,19 @@ class Searcher:
                 fused[cid] = fused.get(cid, 0.0) + 1.0 / (RRF_K + rank)
         fts_rank = {cid: r for r, cid in enumerate(fts_ids)}
         ranked = sorted(fused, key=lambda c: (-fused[c], fts_rank.get(c, len(fts_ids)), c))
-        return self._hits(ranked[:k], fused)
+        if self._reranker is None:
+            return self._hits(ranked[:k], fused)
+        return self._rerank(query, self._hits(ranked[:max(k, RERANK_N)], fused), k)
+
+    def _rerank(self, query: str, hits: list[Hit], k: int) -> list[Hit]:
+        try:
+            scores = self._reranker.score(query, [h.text for h in hits])
+        except RerankError as exc:
+            self.rerank_error, self._reranker = str(exc), None
+            return hits[:k]
+        for h, sc in zip(hits, scores, strict=True):
+            h.rerank_score = sc
+        return [hits[i] for i in rerank_order(scores)][:k]
 
     def _hits(self, chunk_ids: list[int], fused: dict[int, float]) -> list[Hit]:
         docs, hits = {}, []

@@ -14,6 +14,7 @@ from research_rag.citation import format_citation
 from research_rag.config import Config, ConfigError, load_config
 from research_rag.embed import Embedder, EmbedError, make_embedder
 from research_rag.manifest import DocType, Manifest
+from research_rag.rerank import make_reranker
 from research_rag.search import Searcher
 from research_rag.store import Store
 
@@ -52,7 +53,8 @@ def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] |
         hits = searcher.search(query, k, doc_ids, doc_types)
     except EmbedError as e:
         return {"results": [], "note": str(e)}
-    out = {"results": [asdict(h) for h in hits], "note": None}
+    note = f"Reranking is off for this session: {searcher.rerank_error}" if searcher.rerank_error else None
+    out = {"results": [asdict(h) for h in hits], "note": note}
     return _attach_bibtex(cfg, out) if cfg is not None else out
 
 
@@ -108,7 +110,7 @@ def tool_list_documents(cfg: Config, store: Store, doc_type: str | None = None) 
 
 def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | None = None) -> MCPServer:
     store = store or Store(cfg.index_path)
-    searcher = Searcher(store, embedder or make_embedder(cfg))
+    searcher = Searcher(store, embedder or make_embedder(cfg), make_reranker())
     server = MCPServer("research-rag", instructions=INSTRUCTIONS)
 
     @server.tool()
