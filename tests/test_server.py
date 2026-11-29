@@ -137,3 +137,9 @@ def test_bibtex_tool_lookups(cfg):
     assert [(e["key"], e["doc_id"]) for e in no_file] == [("iso14496", None)]
     assert tool_bibtex(cfg) == {"entries": [], "note": "Give keys, doi or query"}
     assert tool_bibtex(cfg, query="zzz") == {"entries": [], "note": "No matching entry"}
+
+
+def test_instructions_cover_multi_source_answers():
+    from research_rag.server import INSTRUCTIONS
+    assert "filtered search for each candidate document" in INSTRUCTIONS
+    assert "primary report" in INSTRUCTIONS

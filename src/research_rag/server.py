@@ -24,6 +24,8 @@ When answering from it:
 - Base every claim on returned passages and cite each with the passage's `citation` string.
 - If the passages do not cover the question, say plainly that the library does not cover it; do not fill the gap from general knowledge without labelling it as such.
 - Use `expand` to read surrounding context instead of guessing what a passage implies.
+- An answer can span several documents: a protocol spec and the base spec it references, specs for two protocols, or reports from different years. Search once without filters, then run one `doc_ids`-filtered search for each candidate document that `list_documents` shows, and say which documents you checked.
+- For a statistic, cite the primary report rather than a paper that quotes it. Give the year the data describes, what was measured (for example downstream volume, fixed or mobile networks), and whether the figure is a forecast. Do not join figures measured in different ways into one trend, and check that a percentage is the share asked for: the share held by a group of companies is not the share held by one category of traffic.
 - Several editions of a spec may appear; name the edition and point out where editions differ.
 - Prefer exact identifiers from the question (box names, tags, syntax elements) in the query.
 - When the user asks for a reference or BibTeX, return the entry from `bibtex` verbatim; never compose one.
