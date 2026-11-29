@@ -103,6 +103,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     print(f"questions: {result.n} (k={args.k})")
     print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
     print(f"section recall: {result.section_recall:.3f} (bar {SECTION_BAR:.2f})")
+    print(f"MRR: {result.mrr:.3f}   recall@1: {result.recall_at(1):.3f}   recall@3: {result.recall_at(3):.3f}   "
+          f"recall@{args.k}: {result.recall_at(args.k):.3f}")
+    print(f"latency: p50 {result.latency(0.5) * 1000:.0f} ms, p95 {result.latency(0.95) * 1000:.0f} ms")
     for q, doc_ids in result.misses:
         print(f"miss: {q}\n  top: {', '.join(doc_ids) or '(no hits)'}")
     return 0 if result.passed else 4

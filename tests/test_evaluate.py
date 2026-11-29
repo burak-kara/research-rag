@@ -175,3 +175,26 @@ def test_section_match_uses_every_covered_section():
     s = SimpleNamespace(search=lambda q, k: [hit])
     r = run_eval(s, [Question("q", "rfc9221", "5.4", "seed")], k=3)
     assert r.section_recall == 1.0
+
+
+def test_mrr_and_recall_at_n_from_known_ranks():
+    s = StubSearcher({
+        "a": [hit("d", "1")],                                   # rank 1
+        "b": [hit("x", None), hit("x", None), hit("d", None)],  # rank 3
+        "c": [hit("d", "9"), hit("d", "2.1")],                  # rank 2: section 2 is covered by 2.1
+        "e": [hit("x", None)],                                  # no answer
+    })
+    qs = [Question("a", "d", "1", "seed"), Question("b", "d", None, "seed"),
+          Question("c", "d", "2", "seed"), Question("e", "d", None, "seed")]
+    r = run_eval(s, qs)
+    assert r.ranks == [1, 3, 2, None]
+    assert r.mrr == pytest.approx((1 + 1 / 3 + 1 / 2) / 4)
+    assert (r.recall_at(1), r.recall_at(3)) == (0.25, 0.75)
+    assert len(r.latencies_s) == 4 and r.latency(0.5) >= 0
+
+
+def test_latency_quantiles():
+    from research_rag.evaluate import EvalResult
+    r = EvalResult(n=0, doc_recall=1, section_recall=1, misses=[], latencies_s=[0.1, 0.2, 0.3, 0.4, 1.0])
+    assert r.latency(0.5) == pytest.approx(0.3)
+    assert EvalResult(n=0, doc_recall=1, section_recall=1, misses=[]).mrr == 0.0

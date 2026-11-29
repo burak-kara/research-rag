@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import statistics
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -24,6 +26,25 @@ class EvalResult:
     doc_recall: float
     section_recall: float
     misses: list[tuple[str, list[str]]]
+    # Rank (1-based) of the first answer hit per question, None when none is in the top k. An answer
+    # hit is in the expected document and, when the question names a section, covers that section.
+    ranks: list[int | None] = field(default_factory=list)
+    latencies_s: list[float] = field(default_factory=list)
+
+    @property
+    def mrr(self) -> float:
+        return sum(1 / r for r in self.ranks if r) / len(self.ranks) if self.ranks else 0.0
+
+    def recall_at(self, n: int) -> float:
+        return sum(1 for r in self.ranks if r and r <= n) / len(self.ranks) if self.ranks else 0.0
+
+    def latency(self, q: float) -> float:
+        """Latency quantile in seconds (q=0.5 for p50)."""
+        if not self.latencies_s:
+            return 0.0
+        if len(self.latencies_s) == 1:
+            return self.latencies_s[0]
+        return statistics.quantiles(self.latencies_s, n=100, method="inclusive")[round(q * 100) - 1]
 
     @property
     def passed(self) -> bool:
@@ -78,21 +99,34 @@ def _ratio(hits: int, total: int) -> float:
     return hits / total if total else 1.0
 
 
+def _covers(h, section: str) -> bool:
+    return any(_section_matches(s, section) for s in (getattr(h, "sections", None) or [h.section]))
+
+
+def _is_answer(h, question: Question) -> bool:
+    return h.doc_id == question.doc_id and (question.section is None or _covers(h, question.section))
+
+
 def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
     doc_hits = section_hits = section_total = 0
     misses: list[tuple[str, list[str]]] = []
+    ranks: list[int | None] = []
+    latencies: list[float] = []
     for question in questions:
+        start = time.perf_counter()
         hits = searcher.search(question.q, k=k)
+        latencies.append(time.perf_counter() - start)
         doc_ok = any(h.doc_id == question.doc_id for h in hits)
         doc_hits += doc_ok
+        rank = next((i for i, h in enumerate(hits, start=1) if _is_answer(h, question)), None)
+        ranks.append(rank)
         section_ok = True
         if question.section is not None:
             section_total += 1
-            section_ok = any(h.doc_id == question.doc_id
-                             and any(_section_matches(s, question.section) for s in (getattr(h, "sections", None) or [h.section]))
-                             for h in hits)
+            section_ok = rank is not None
             section_hits += section_ok
         if not (doc_ok and section_ok):
             misses.append((question.q, [h.doc_id for h in hits]))
     return EvalResult(n=len(questions), doc_recall=_ratio(doc_hits, len(questions)),
-                      section_recall=_ratio(section_hits, section_total), misses=misses)
+                      section_recall=_ratio(section_hits, section_total), misses=misses,
+                      ranks=ranks, latencies_s=latencies)
