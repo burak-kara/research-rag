@@ -1,7 +1,8 @@
 """`research-rag fetch`: download open-access copies of BibTeX works that have no file in the library.
 
 Sources, in order: arXiv, the IETF archive (drafts) or RFC Editor (RFCs), then OpenAlex's
-open-access locations for a DOI. Nothing behind a login or paywall is fetched; those works
+open-access locations for a DOI, each tried in turn (a HAL record with no `pdf_url` serves
+its file at `<record>/document`). Nothing behind a login or paywall is fetched; those works
 are listed for a manual download. Only public identifiers are sent.
 """
 
@@ -24,6 +25,8 @@ from research_rag.meta import draft_date, format_cite_as, pdf_first_pages
 TITLE_BAR = 0.80  # share of the title's words that page 1 must contain
 DOWNLOAD_DELAY_S = 1.0  # pause between downloads, to be polite to repositories
 _UA = {"User-Agent": "research-rag/0.1"}
+# A HAL record page (hal.science, its portals, archives-ouvertes.fr); `/document` is its main file.
+_HAL_RECORD = re.compile(r"^https://(?:[\w-]+\.)*(?:hal\.science|archives-ouvertes\.fr)/[a-z]+-\d{8}(?:v\d+)?/?$")
 
 
 @dataclass(frozen=True)
@@ -76,14 +79,15 @@ class Resolver:
     def close(self) -> None:
         self._client.close()
 
-    def _openalex(self, doi: str) -> str | None:
+    def _openalex(self, doi: str) -> list[str]:
+        """Every open-access file URL OpenAlex knows for `doi`, best location first."""
         try:
             resp = self._client.get(f"https://api.openalex.org/works/doi:{doi}",
                                     params={"select": "best_oa_location,locations"},
                                     headers=self._openalex_headers)
         except httpx.HTTPError as exc:
             self.errors.append(f"openalex {doi}: {type(exc).__name__}")
-            return None
+            return []
         if resp.status_code != 200:
             if resp.status_code == 401:
                 self.errors.append(f"openalex {doi}: HTTP 401, API key rejected; check RESEARCH_RAG_OPENALEX_KEY")
@@ -91,25 +95,32 @@ class Resolver:
                 self.errors.append(f"openalex {doi}: HTTP 429, rate limit or daily budget; set RESEARCH_RAG_OPENALEX_KEY")
             elif resp.status_code != 404:
                 self.errors.append(f"openalex {doi}: HTTP {resp.status_code}")
-            return None
+            return []
         try:
             data = resp.json()
         except ValueError:
             self.errors.append(f"openalex {doi}: malformed response")
-            return None
+            return []
         locations = [data.get("best_oa_location") or {}] + list(data.get("locations") or [])
-        return next((loc["pdf_url"] for loc in locations if loc.get("is_oa") and loc.get("pdf_url")), None)
+        urls = []
+        for loc in locations:
+            if not loc.get("is_oa"):
+                continue
+            landing = loc.get("landing_page_url") or ""
+            url = loc.get("pdf_url") or (landing.rstrip("/") + "/document" if _HAL_RECORD.match(landing) else None)
+            if url and url not in urls:
+                urls.append(url)
+        return urls
 
-    def resolve(self, e: BibEntry) -> Source | None:
+    def resolve(self, e: BibEntry) -> list[Source]:
+        """Where to download `e`, in the order to try; empty when no open copy is known."""
         if e.arxiv:
-            return Source(f"https://arxiv.org/pdf/{e.arxiv}", "arxiv", ".pdf")
+            return [Source(f"https://arxiv.org/pdf/{e.arxiv}", "arxiv", ".pdf")]
         if ed := e.edition_id:
             if ed.startswith("rfc "):
-                return Source(f"https://www.rfc-editor.org/rfc/rfc{ed[4:]}.txt", "rfc", ".txt")
-            return Source(f"https://www.ietf.org/archive/id/{ed}.txt", "ietf", ".txt")
-        if e.doi and (url := self._openalex(e.doi)):
-            return Source(url, "openalex", ".pdf")
-        return None
+                return [Source(f"https://www.rfc-editor.org/rfc/rfc{ed[4:]}.txt", "rfc", ".txt")]
+            return [Source(f"https://www.ietf.org/archive/id/{ed}.txt", "ietf", ".txt")]
+        return [Source(url, "openalex", ".pdf") for url in self._openalex(e.doi)] if e.doi else []
 
     def download(self, url: str, dest: Path) -> str | None:
         """Save `url` to `dest`; return an error string instead of raising."""
@@ -146,8 +157,8 @@ def check_file(path: Path, source: Source, e: BibEntry) -> str | None:
     return None
 
 
-_MONTHS = {m[:3].lower(): m for m in ("January February March April May June July August September "
-                                       "October November December").split()}
+_MONTHS = {m[:3].lower(): m for m in ["January", "February", "March", "April", "May", "June", "July", "August",
+                                       "September", "October", "November", "December"]}
 
 
 def _identity(e: BibEntry, path: Path) -> tuple[str, str | None, str | None]:
@@ -189,15 +200,16 @@ def run_fetch(cfg: Config, *, keys: list[str] | None = None, download: bool = Fa
             if not is_document(e):
                 report.items.append(FetchItem(e.key, e.title, "not-a-document", e.type))
                 continue
-            source = resolver.resolve(e)
-            if source is None:
+            sources = resolver.resolve(e)
+            if not sources:
                 link = f"https://doi.org/{e.doi}" if e.doi else "no DOI"
                 report.items.append(FetchItem(e.key, e.title, "manual", link))
                 continue
             if not download:
-                report.items.append(FetchItem(e.key, e.title, "would-download", source.url))
+                more = f" (+{len(sources) - 1} more)" if len(sources) > 1 else ""
+                report.items.append(FetchItem(e.key, e.title, "would-download", sources[0].url + more))
                 continue
-            report.items.append(_download_one(cfg, resolver, e, source))
+            report.items.append(_download_one(cfg, resolver, e, sources))
             time.sleep(delay)
     finally:
         resolver.close()
@@ -206,23 +218,27 @@ def run_fetch(cfg: Config, *, keys: list[str] | None = None, download: bool = Fa
     return report
 
 
-def _download_one(cfg: Config, resolver: Resolver, e: BibEntry, source: Source) -> FetchItem:
+def _download_one(cfg: Config, resolver: Resolver, e: BibEntry, sources: list[Source]) -> FetchItem:
+    """Try each source until one gives the right file; report every failure when none does."""
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / _safe_name(e, source)
-        if err := resolver.download(source.url, path):
-            return FetchItem(e.key, e.title, "manual", f"{source.url}: {err}")
-        if reason := check_file(path, source, e):
-            return FetchItem(e.key, e.title, "manual", f"{source.url}: {reason}")
+        failures = []
+        for source in sources:
+            path = Path(tmp) / _safe_name(e, source)
+            reason = resolver.download(source.url, path) or check_file(path, source, e)
+            if reason is None:
+                break
+            failures.append(f"{source.url}: {reason}")
+        else:
+            return FetchItem(e.key, e.title, "manual", "; ".join(failures))
         ed = e.edition_id
         cite_as, edition, doc_id = _identity(e, path)
         entry, new = add(cfg, str(path), into=target_folder(e), type="ietf-draft" if ed else "paper",
                          title=e.title, cite_as=cite_as, edition=edition, origin=source.url)
-    m = Manifest.load(cfg)
+    m = Manifest.load(cfg)  # add() saved it
     linked = m.by_id(entry.id)
     if new and doc_id and doc_id != linked.id and m.by_id(doc_id) is None:
         linked.id = doc_id
-        m.save()
     if linked.bibkey is None:
         linked.bibkey, linked.doi, linked.authors, linked.year = e.key, e.doi, list(e.authors) or None, e.year
-        m.save()
-    return FetchItem(e.key, e.title, "downloaded" if new else "exists", entry.path, entry.id)
+    m.save()
+    return FetchItem(e.key, e.title, "downloaded" if new else "exists", linked.path, linked.id)

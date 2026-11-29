@@ -139,6 +139,7 @@ def test_download_checks_each_file_and_links_bibkey(lib, tmp_path):
     rfc = next(e for e in m.entries if e.bibkey == "rfc9438")
     assert (rfc.id, rfc.path, rfc.cite_as, rfc.edition) == ("rfc9438", "rfcs/rfc9438.txt", "RFC 9438 (August 2023)", None)
     assert len(m.entries) == 3  # rejected files are never registered
+    assert {i.key: i.doc_id for i in r.items if i.status == "downloaded"}["rfc9438"] == "rfc9438"  # renamed id
     again = run_fetch(lib, transport=routes(tmp_path), download=True, delay=0, keys=["huang2014bba"])
     assert [i.status for i in again.items] == ["exists"]
 
@@ -187,7 +188,7 @@ def _paper(lib, key="huang2014bba"):
 ])
 def test_openalex_failures_give_no_source(lib, monkeypatch, response, error):
     r = _resolver(lambda req: response, monkeypatch)
-    assert r.resolve(_paper(lib)) is None
+    assert r.resolve(_paper(lib)) == []
     assert (r.errors == []) if error is None else (error in r.errors[0])
 
 
@@ -195,7 +196,7 @@ def test_openalex_timeout_is_recorded(lib, monkeypatch):
     def boom(req):
         raise httpx.ConnectTimeout("slow", request=req)
     r = _resolver(boom, monkeypatch)
-    assert r.resolve(_paper(lib)) is None and "ConnectTimeout" in r.errors[0]
+    assert r.resolve(_paper(lib)) == [] and "ConnectTimeout" in r.errors[0]
 
 
 def test_openalex_key_goes_only_to_openalex(lib, monkeypatch):
@@ -208,6 +209,62 @@ def test_openalex_key_goes_only_to_openalex(lib, monkeypatch):
         return httpx.Response(200, content=b"%PDF-1.4")
 
     r = _resolver(handler, monkeypatch, key="k123")
-    src = r.resolve(_paper(lib))
+    (src,) = r.resolve(_paper(lib))
     r.download(src.url, lib.library_dir / "x.pdf")
     assert seen == {"api.openalex.org": "Bearer k123", "oa.example": None}
+
+
+HAL_BIB = b"""@article{benblidia2021,
+    author = {Benblidia, Mohammed Anis},
+    doi    = {10.1000/hal},
+    title  = {Renewable Energy Aware Video Caching at the Edge},
+    year   = {2021}
+}
+"""
+PUBLISHER, HAL = "https://publisher.example/am/pii/S1", "https://hal.science/hal-03357869"
+
+
+def hal_openalex(landing=HAL):
+    publisher = {"is_oa": True, "pdf_url": PUBLISHER, "landing_page_url": "https://doi.org/10.1000/hal"}
+    return httpx.Response(200, json={"best_oa_location": publisher, "locations": [
+        publisher,                                                         # best_oa_location repeats in locations
+        {"is_oa": True, "pdf_url": None, "landing_page_url": landing},       # a repository copy, no pdf_url
+        {"is_oa": True, "pdf_url": None, "landing_page_url": "https://repo.example/item/7"},  # not HAL: no guess
+        {"is_oa": False, "pdf_url": None, "landing_page_url": "https://hal.science/hal-00000001"}]})
+
+
+@pytest.mark.parametrize("landing, document", [
+    (HAL, HAL + "/document"),
+    (HAL + "v2/", HAL + "v2/document"),
+    ("https://inria.hal.science/hal-01234567", "https://inria.hal.science/hal-01234567/document"),
+    ("https://theses.hal.science/tel-04567890", "https://theses.hal.science/tel-04567890/document"),
+    ("https://hal.science/search?q=x", None),
+])
+def test_openalex_lists_every_open_copy_and_hal_documents(lib, monkeypatch, landing, document):
+    put(lib, "references.bib", HAL_BIB)
+    r = _resolver(lambda req: hal_openalex(landing), monkeypatch)
+    assert [s.url for s in r.resolve(_paper(lib, "benblidia2021"))] == [PUBLISHER] + ([document] if document else [])
+
+
+def test_download_tries_the_next_copy_when_one_refuses(lib, tmp_path):
+    put(lib, "references.bib", HAL_BIB)
+    good = pdf_bytes(tmp_path, "Renewable Energy Aware Video Caching at the Edge")
+    table = {"https://api.openalex.org/works/doi:10.1000/hal": hal_openalex(),
+             PUBLISHER: httpx.Response(403), HAL + "/document": httpx.Response(200, content=good)}
+    t = httpx.MockTransport(lambda req: table.get(str(req.url).split("?")[0], httpx.Response(404)))
+    assert run_fetch(lib, transport=t).items[0].detail == f"{PUBLISHER} (+1 more)"
+    (item,) = run_fetch(lib, transport=t, download=True, delay=0).items
+    assert item.status == "downloaded"
+    (e,) = Manifest.load(lib).entries
+    assert (e.path, e.origin, e.bibkey) == ("papers/benblidia2021.pdf", HAL + "/document", "benblidia2021")
+
+
+def test_download_reports_every_copy_when_all_fail(lib, tmp_path):
+    put(lib, "references.bib", HAL_BIB)
+    table = {"https://api.openalex.org/works/doi:10.1000/hal": hal_openalex(),
+             PUBLISHER: httpx.Response(403), HAL + "/document": httpx.Response(200, text="<html>Sign in</html>")}
+    t = httpx.MockTransport(lambda req: table.get(str(req.url).split("?")[0], httpx.Response(404)))
+    (item,) = run_fetch(lib, transport=t, download=True, delay=0).items
+    assert item.status == "manual"
+    assert item.detail == f"{PUBLISHER}: HTTP 403; {HAL}/document: not a PDF (probably a login or paywall page)"
+    assert Manifest.load(lib).entries == []

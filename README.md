@@ -119,11 +119,13 @@ uv run research-rag fetch --key KEY --download
 ```
 
 Sources are arXiv, the IETF archive, the RFC Editor and OpenAlex's open-access locations for a DOI.
+Every open-access location is tried in turn until one gives the right file; a HAL record with no
+PDF link is fetched from `<record>/document`.
 OpenAlex allows casual use with no key; put a free key (openalex.org → Settings → API key) in
 `.env` as `RESEARCH_RAG_OPENALEX_KEY` for 10× the daily budget. The key is sent only to OpenAlex.
 A file is kept only if it is a real PDF (or plain-text draft) and its first page carries at least 80%
-of the title's words. Paywalled works, and open-access copies whose site refuses scripts, are listed
-as `manual` with their link. Websites, repositories and books are listed as `not-a-document`.
+of the title's words. Paywalled works, and works whose every open-access copy fails, are
+listed as `manual` with each link and why it failed. Websites, repositories and books are listed as `not-a-document`.
 
 If the embedding model, prefixes or chunker version change, the next `research-rag index` rebuilds the whole
 index instead of mixing vectors.
