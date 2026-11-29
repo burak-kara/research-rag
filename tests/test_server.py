@@ -2,9 +2,9 @@ import asyncio
 import subprocess
 import sys
 
-from conftest import DownEmbedder, doc_rec, middle_chunk_id
+from conftest import DownEmbedder, doc_rec, middle_chunk_id, put
 from research_rag.search import Searcher
-from research_rag.server import build_server, tool_expand, tool_list_documents, tool_search
+from research_rag.server import build_server, tool_bibtex, tool_expand, tool_list_documents, tool_search
 from research_rag.store import Store
 
 
@@ -51,7 +51,8 @@ def test_list_documents_shows_indexed_and_failed(cfg, indexed_store):
     assert docs["scan"]["note"] == "scanned (OCR)"
     assert docs["iso"]["note"] is None and docs["iso"]["cite_as"] == "ISO/IEC 14496-12:2022"
     assert docs["iso"]["indexed_at"] == indexed_store.doc("iso").indexed_at is not None
-    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "status", "n_chunks", "indexed_at", "note"}
+    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "doi", "year", "bibkey",
+                                "status", "n_chunks", "indexed_at", "note"}
     assert "seq" not in docs  # in the store but not the manifest: removed on the next index
     only = tool_list_documents(cfg, indexed_store, "spec-html")["documents"]
     assert [d["id"] for d in only] == ["hls"]
@@ -61,7 +62,7 @@ def test_list_documents_shows_unindexed_manifest_entry_as_pending(cfg, indexed_s
     _write_manifest(cfg, [("iso", "spec-pdf", "ISO/IEC 14496-12:2022"), ("new-paper", "paper", "New Paper 2026")])
     docs = {d["id"]: d for d in tool_list_documents(cfg, indexed_store)["documents"]}
     assert docs["new-paper"] == {"id": "new-paper", "cite_as": "New Paper 2026", "type": "paper", "edition": None,
-                                 "status": "pending", "n_chunks": 0, "indexed_at": None,
+                                 "doi": None, "year": None, "bibkey": None, "status": "pending", "n_chunks": 0, "indexed_at": None,
                                  "note": "not indexed"}
     assert docs["iso"]["status"] == "indexed"
 
@@ -78,9 +79,9 @@ def test_server_import_does_not_load_docling():
     assert out.stdout.strip() == "False"
 
 
-def test_server_registers_three_tools(cfg, indexed_store, fake_embedder):
+def test_server_registers_four_tools(cfg, indexed_store, fake_embedder):
     srv = build_server(cfg, indexed_store, fake_embedder)
-    assert {t.name for t in asyncio.run(srv.list_tools())} == {"search", "expand", "list_documents"}
+    assert {t.name for t in asyncio.run(srv.list_tools())} == {"search", "expand", "list_documents", "bibtex"}
 
 
 def test_search_tool_reports_embedding_config_mismatch(indexed_store, fake_embedder):
@@ -88,3 +89,51 @@ def test_search_tool_reports_embedding_config_mismatch(indexed_store, fake_embed
     out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt")
     assert out == {"results": [], "note": "Index built with a different embedding config "
                                           "(dims: 512 ≠ 768) — run: research-rag index"}
+
+
+BIB = b"""@misc{iso14496,
+    title = {{ISO/IEC} 14496-12:2022 ISO base media file format},
+    year  = 2022
+}
+@inproceedings{mao2017pensieve,
+    author = {Mao, Hongzi and Netravali, Ravi},
+    doi    = {10.1145/3098822.3098843},
+    title  = {Neural Adaptive Video Streaming with {Pensieve}},
+    year   = {2017}
+}
+"""
+
+
+def _link(cfg, links):
+    import json
+    _write_manifest(cfg, [(id, t, c) for id, t, c, _ in links])
+    f = cfg.library_dir / "manifest.json"
+    data = json.loads(f.read_text())
+    for row, (*_, key) in zip(data["entries"], links):
+        if key:
+            row["bibkey"] = key
+    f.write_text(json.dumps(data))
+
+
+def test_search_attaches_bibkey_and_each_entry_once(cfg, indexed_store, fake_embedder):
+    put(cfg, "references.bib", BIB)
+    _link(cfg, [("iso", "spec-pdf", "ISO/IEC 14496-12:2022", "iso14496"), ("hls", "spec-html", "RFC 8216bis-15", None)])
+    out = tool_search(Searcher(indexed_store, fake_embedder), "box sample tag", k=8, cfg=cfg)
+    by_doc = {r["doc_id"]: r["bibkey"] for r in out["results"]}
+    assert by_doc["iso"] == "iso14496" and by_doc.get("hls", None) is None
+    assert sum(r["doc_id"] == "iso" for r in out["results"]) == 2  # two iso hits ...
+    assert list(out["bibtex"]) == ["iso14496"]                     # ... one entry
+    assert out["bibtex"]["iso14496"].startswith("@misc{iso14496,")
+
+
+def test_bibtex_tool_lookups(cfg):
+    put(cfg, "references.bib", BIB)
+    _link(cfg, [("pensieve", "paper", "Mao et al. 2017", "mao2017pensieve")])
+    by_key = tool_bibtex(cfg, keys=["mao2017pensieve", "nope"])
+    assert [e["key"] for e in by_key["entries"]] == ["mao2017pensieve"] and by_key["note"] == "Not found: nope"
+    assert by_key["entries"][0]["doc_id"] == "pensieve"
+    assert tool_bibtex(cfg, doi="https://doi.org/10.1145/3098822.3098843")["entries"][0]["key"] == "mao2017pensieve"
+    no_file = tool_bibtex(cfg, query="base media file format")["entries"]
+    assert [(e["key"], e["doc_id"]) for e in no_file] == [("iso14496", None)]
+    assert tool_bibtex(cfg) == {"entries": [], "note": "Give keys, doi or query"}
+    assert tool_bibtex(cfg, query="zzz") == {"entries": [], "note": "No matching entry"}

@@ -9,6 +9,7 @@ from typing import get_args
 
 from mcp.server.mcpserver import MCPServer
 
+from research_rag.bib import load_bib
 from research_rag.citation import format_citation
 from research_rag.config import Config, ConfigError, load_config
 from research_rag.embed import Embedder, EmbedError, make_embedder
@@ -24,11 +25,24 @@ When answering from it:
 - Use `expand` to read surrounding context instead of guessing what a passage implies.
 - Several editions of a spec may appear; name the edition and point out where editions differ.
 - Prefer exact identifiers from the question (box names, tags, syntax elements) in the query.
+- When the user asks for a reference or BibTeX, return the entry from `bibtex` verbatim; never compose one.
+  Search results carry each document's `bibkey`; the `bibtex` tool also finds works the library has no file for.
 """
 
 
+def _attach_bibtex(cfg: Config, out: dict) -> dict:
+    """Add each hit's `bibkey` and one top-level `bibtex` map with the entries those keys name."""
+    hit_ids = {r["doc_id"] for r in out["results"]}
+    keys = {e.id: e.bibkey for e in Manifest.load(cfg).entries if e.id in hit_ids}
+    bib = load_bib(cfg.library_dir)
+    for r in out["results"]:
+        r["bibkey"] = keys.get(r["doc_id"])
+    out["bibtex"] = {k: e.text for k in sorted({k for k in keys.values() if k}) if (e := bib.get(k))}
+    return out
+
+
 def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] | None = None,
-                doc_types: list[str] | None = None) -> dict:
+                doc_types: list[str] | None = None, cfg: Config | None = None) -> dict:
     valid = get_args(DocType)
     if unknown := [t for t in doc_types or [] if t not in valid]:
         return {"results": [], "note": f"Unknown doc_types: {', '.join(unknown)} — valid types: {', '.join(valid)}"}
@@ -38,7 +52,31 @@ def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] |
         hits = searcher.search(query, k, doc_ids, doc_types)
     except EmbedError as e:
         return {"results": [], "note": str(e)}
-    return {"results": [asdict(h) for h in hits], "note": None}
+    out = {"results": [asdict(h) for h in hits], "note": None}
+    return _attach_bibtex(cfg, out) if cfg is not None else out
+
+
+def tool_bibtex(cfg: Config, keys: list[str] | None = None, doi: str | None = None, query: str | None = None,
+                k: int = 5) -> dict:
+    """BibTeX entries by key, DOI or title/author words, with the library document each one has (if any)."""
+    if not (keys or doi or query):
+        return {"entries": [], "note": "Give keys, doi or query"}
+    bib = load_bib(cfg.library_dir)
+    doc_of = {e.bibkey: e.id for e in Manifest.load(cfg).entries if e.bibkey}
+    found, missing = [], []
+    for key in keys or []:
+        (found.append(e) if (e := bib.get(key)) else missing.append(key))
+    if doi:
+        (found.append(e) if (e := bib.by_doi(doi)) else missing.append(doi))
+    if query:
+        found.extend(bib.search(query, max(1, min(k, 50))))
+    seen, entries = set(), []
+    for e in found:
+        if e.key not in seen:
+            seen.add(e.key)
+            entries.append({"key": e.key, "doc_id": doc_of.get(e.key), "source": e.source, "bibtex": e.text})
+    note = f"Not found: {', '.join(missing)}" if missing else (None if entries else "No matching entry")
+    return {"entries": entries, "note": note}
 
 
 def tool_expand(store: Store, chunk_id: int, before: int = 1, after: int = 1) -> dict:
@@ -63,6 +101,7 @@ def tool_list_documents(cfg: Config, store: Store, doc_type: str | None = None) 
             status, n_chunks, indexed_at = rec.status, rec.n_chunks, rec.indexed_at
             note = rec.error if rec.status == "failed" else "scanned (OCR)" if rec.scanned else None
         docs.append({"id": e.id, "cite_as": e.cite_as, "type": e.type, "edition": e.edition,
+                     "doi": e.doi, "year": e.year, "bibkey": e.bibkey,
                      "status": status, "n_chunks": n_chunks, "indexed_at": indexed_at, "note": note})
     return {"documents": docs}
 
@@ -75,8 +114,15 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
     @server.tool()
     def search(query: str, k: int = 8, doc_ids: list[str] | None = None,
                doc_types: list[str] | None = None) -> dict:
-        """Hybrid keyword + semantic search over the library. Returns passages with citations."""
-        return tool_search(searcher, query, k, doc_ids, doc_types)
+        """Hybrid keyword + semantic search over the library. Returns passages with citations,
+        each hit's `bibkey`, and a `bibtex` map with those entries."""
+        return tool_search(searcher, query, k, doc_ids, doc_types, cfg)
+
+    @server.tool()
+    def bibtex(keys: list[str] | None = None, doi: str | None = None, query: str | None = None, k: int = 5) -> dict:
+        """Look up BibTeX entries by key, DOI, or title/author words, including works with no file in the
+        library. Each entry says which library document it belongs to (`doc_id`, or null)."""
+        return tool_bibtex(cfg, keys, doi, query, k)
 
     @server.tool()
     def expand(chunk_id: int, before: int = 1, after: int = 1) -> dict:
