@@ -132,3 +132,24 @@ def test_add_into_is_normalised(cfg, tmp_path):
     src = tmp_path / "p.pdf"; src.write_bytes(b"%PDF p")
     entry, _ = add(cfg, str(src), into="papers/../specs")
     assert entry.path == "specs/p.pdf" and (cfg.library_dir / "specs" / "p.pdf").is_file()
+
+
+def test_scan_skips_bib_files_silently(cfg):
+    put(cfg, "references.bib", b"@misc{a, title={A}}"); put(cfg, "own/thesis/refs.BIB", b"")
+    put(cfg, "papers/p.pdf", b"%PDF p")
+    r = scan(cfg)
+    assert [e.path for e in r.added] == ["papers/p.pdf"] and r.unsupported == []
+
+
+def test_metadata_fields_are_optional_and_round_trip(cfg):
+    import json
+    put(cfg, "papers/p.pdf", b"%PDF p")
+    scan(cfg)
+    raw = json.loads((cfg.library_dir / "manifest.json").read_text())["entries"][0]
+    assert not {"doi", "authors", "year", "bibkey"} & set(raw)  # old manifests stay unchanged
+    m = Manifest.load(cfg)
+    e = m.entries[0]
+    e.doi, e.authors, e.year, e.bibkey = "10.1/x", ["Kara, Burak"], "2024", "kara2024"
+    m.save()
+    again = Manifest.load(cfg).entries[0]
+    assert (again.doi, again.authors, again.year, again.bibkey) == ("10.1/x", ["Kara, Burak"], "2024", "kara2024")

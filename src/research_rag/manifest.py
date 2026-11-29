@@ -19,6 +19,7 @@ from research_rag.config import Config
 DocType = Literal["paper", "spec-pdf", "spec-html", "ietf-draft"]
 
 ALWAYS_IGNORED = {"manifest.json", ".ragignore"}
+METADATA_SUFFIXES = {".bib"}  # read by research_rag.bib, never indexed or reported as unsupported
 
 
 class UnsupportedType(ValueError):
@@ -40,6 +41,19 @@ class Entry:
     edition: str | None
     origin: str | None
     added: str
+    # Bibliographic metadata (research-rag meta). Not part of the embed prefix or the re-index check.
+    doi: str | None = None
+    authors: list[str] | None = None
+    year: str | None = None
+    bibkey: str | None = None
+
+
+OPTIONAL_FIELDS = ("doi", "authors", "year", "bibkey")
+
+
+def _entry_dict(e: Entry) -> dict:
+    """Entry as JSON; optional metadata fields are written only when set."""
+    return {k: v for k, v in asdict(e).items() if v is not None or k not in OPTIONAL_FIELDS}
 
 
 class Manifest:
@@ -61,7 +75,7 @@ class Manifest:
 
     def save(self) -> None:
         self._file.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"entries": [asdict(e) for e in self.entries]}
+        payload = {"entries": [_entry_dict(e) for e in self.entries]}
         self._file.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def by_id(self, id: str) -> Entry | None:
@@ -139,7 +153,8 @@ def scan(cfg: Config, *, dry_run: bool = False) -> ScanReport:
     for f in sorted(p for p in lib.rglob("*") if p.is_file()):
         rel = f.relative_to(lib).as_posix()
         seen.add(rel)
-        if rel in ALWAYS_IGNORED or any(part.startswith(".") for part in rel.split("/")) or spec.match_file(rel):
+        if (rel in ALWAYS_IGNORED or f.suffix.lower() in METADATA_SUFFIXES
+                or any(part.startswith(".") for part in rel.split("/")) or spec.match_file(rel)):
             continue
         if m.by_path(rel):
             continue

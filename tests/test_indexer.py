@@ -69,6 +69,14 @@ def test_index_then_skip_unchanged(cfg, store, fake_embedder, two_docs):
     assert r2.indexed == []
 
 
+def test_metadata_fields_do_not_trigger_reindex(cfg, store, fake_embedder, two_docs):
+    run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    _edit_manifest(cfg, lambda es: [{**e, "doi": "10.1/x", "authors": ["A, B"], "year": "2020", "bibkey": "a2020"}
+                                    for e in es])
+    r = run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
+    assert r.indexed == [] and sorted(r.skipped) == two_docs
+
+
 def test_skipped_documents_keep_their_indexed_at(cfg, store, fake_embedder, two_docs, monkeypatch):
     monkeypatch.setattr("research_rag.store._now", lambda: "2026-11-28T08:00:00+00:00")
     run_index(cfg, store, fake_embedder, parsers=FAKE_PARSERS)
@@ -243,3 +251,15 @@ def test_zero_chunk_document_is_failed(cfg, store, fake_embedder, two_docs):
     assert r.failed == {two_docs[0]: "no extractable text"}
     assert store.doc(two_docs[0]).status == "failed" and store.doc(two_docs[0]).error == "no extractable text"
     assert r.indexed == [two_docs[1]]
+
+
+def test_unknown_only_id_is_rejected(cfg, store, fake_embedder, two_docs):
+    with pytest.raises(ValueError, match="unknown document id: nope"):
+        run_index(cfg, store, fake_embedder, only="nope", parsers=FAKE_PARSERS)
+
+
+def test_progress_reports_indexed_and_failed(cfg, store, fake_embedder, two_docs):
+    lines = []
+    parsers = {**FAKE_PARSERS, "spec-html": boom}
+    run_index(cfg, store, fake_embedder, parsers=parsers, progress=lines.append)
+    assert sorted(lines) == sorted([f"indexed {two_docs[0]} (1 chunks)", f"failed {two_docs[1]}: ValueError: bad pdf"])
