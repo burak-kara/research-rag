@@ -242,6 +242,7 @@ def test_title_search_is_opt_in(bib):
     assert propose(e, load_bib_empty(), Registry(t)).bibkey is None and t.calls == []
     p = propose(e, load_bib_empty(), Registry(t), title_search=True)
     assert p.source == "crossref-title" and p.doi == "10.1145/3098822.3098843"
+    assert p.certain is False and p.notes[-1].startswith("title search hit, review it")  # exact title, still review
 
 
 def load_bib_empty():
@@ -380,3 +381,27 @@ def test_network_hit_with_a_known_title_links_the_existing_entry(bib):
     t = transport({"https://api.crossref.org/works/10.1000/slides": httpx.Response(200, json=other)})
     p = propose(entry(title="Studying green video distribution as a whole", doi="10.1000/slides"), bib, Registry(t))
     assert (p.bibkey, p.new_bibtex) == ("kara2023studying", None)
+
+
+def test_tidy_bibtex_makes_registry_entries_safe_for_plain_bibtex():
+    from research_rag.meta import tidy_bibtex
+    raw = ("@inproceedings{Wu_2025, series={HPDC ’25}, title={CarbonEdge}, year={2025}, month=July, "
+           "pages={1–13}, abstract={long}, note={}, url={http://dx.doi.org/10.1145/x}}")
+    out = tidy_bibtex(raw, "wu2025carbonedge")
+    assert out.startswith("@inproceedings{wu2025carbonedge,\n")
+    assert "month  = jul" in out and "pages  = {1--13}" in out and "year   = 2025" in out
+    assert "abstract" not in out and "note" not in out
+
+
+def test_undated_datatracker_edition_takes_the_date_from_the_draft(bib):
+    undated = ("%% You should probably cite draft-ietf-moq-msf-02 instead of this revision.\n"
+               "@techreport{ietf-moq-msf-01, number = {draft-ietf-moq-msf-01}, author = {Will Law},\n"
+               "  title = {{MOQT Streaming Format}}, year = , month = , day = ,}\n")
+    t = transport({"https://datatracker.ietf.org/doc/draft-ietf-moq-msf/01/bibtex/": httpx.Response(200, text=undated)})
+    header = "Internet-Draft    Akamai\nExpires: 4 December 2026     Cisco\n                    2 June 2026\n"
+    e = entry(id="draft-ietf-moq-msf-01", path="ietf-drafts/draft-ietf-moq-msf-01.txt", type="ietf-draft",
+              title="MOQT Streaming Format", cite_as="draft-ietf-moq-msf-01")
+    p = propose(e, bib, Registry(t), draft_header=lambda: header)
+    assert p.year == "2026" and "year   = 2026" in p.new_bibtex and "month  = jun" in p.new_bibtex
+    assert "day" not in p.new_bibtex
+    assert "title  = {{MOQT Streaming Format}}" in p.new_bibtex  # case protection survives

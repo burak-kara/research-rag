@@ -254,13 +254,9 @@ class Registry:
         if not lib.entries:
             self.errors.append(f"datatracker {name}: malformed BibTeX")
             return None
-        raw = lib.entries[0]
-        if "abstract" in raw.fields_dict:
-            raw.pop("abstract")
-        text = bibtexparser.write_string(bibtexparser.Library([raw])).strip()
-        e = entry_from_block(bibtexparser.parse_string(text).entries[0], "datatracker")
+        e = entry_from_block(lib.entries[0], "datatracker")
         return Work(title=e.title, authors=tuple((family_name(a), "") for a in e.authors), year=e.year,
-                    doi=e.doi, arxiv=None, bibtex=text, names=tuple(e.authors))
+                    doi=e.doi, arxiv=None, bibtex=lib.entries[0].raw, names=tuple(e.authors))
 
     def arxiv(self, arxiv_id: str) -> Work | None:
         wait = self._last_arxiv + self._arxiv_delay - time.monotonic()
@@ -321,18 +317,62 @@ def _escape(value: str) -> str:
     return value.replace("&", r"\&").replace("%", r"\%")
 
 
-def build_bibtex(work: Work, key: str) -> str:
-    """@misc/@article text for a registry work, with a known key."""
-    if work.bibtex:  # Crossref's own entry: keep it, but use our key
-        return re.sub(r"^@(\w+)\{[^,]*,", lambda m: f"@{m.group(1)}{{{key},", work.bibtex, count=1)
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_DROPPED_FIELDS = {"abstract"}
+
+
+def format_entry(type_: str, key: str, fields: dict[str, str]) -> str:
+    """One entry in the library's style: aligned names, braced values, bare numbers and month macros."""
+    fields = {k: v for k, v in fields.items() if v}
+    w = max(map(len, fields), default=0)
+    def value(k: str, v: str) -> str:
+        return v if v.isdigit() or (k == "month" and v in _MONTHS) else "{" + v + "}"
+    body = ",\n".join(f"    {k.ljust(w)} = {value(k, v)}" for k, v in fields.items())
+    return f"@{type_}{{{key},\n{body}\n}}"
+
+
+def tidy_bibtex(text: str, key: str, extra: dict[str, str] | None = None) -> str:
+    """Registry BibTeX re-keyed and made safe for plain BibTeX: no empty or abstract fields,
+    `month` as a standard macro, ASCII page ranges; `extra` fills fields the registry left empty."""
+    raw = bibtexparser.parse_string(text).entries[0]
+    fields: dict[str, str] = {}
+    for f in raw.fields:
+        name, v = f.key.lower(), str(f.value).strip()  # the parser already removed the delimiters
+        if name in _DROPPED_FIELDS or not v:
+            continue
+        if name == "month":
+            v = next((m for m in _MONTHS if v.lower().startswith(m)), v)
+        if name == "pages":
+            v = re.sub(r"\s*[\u2013\u2014]\s*|\s*-+\s*", "--", v)
+        fields[name] = v
+    for name, v in (extra or {}).items():
+        fields.setdefault(name, v)
+    return format_entry(raw.entry_type.lower(), key, fields)
+
+
+def build_bibtex(work: Work, key: str, extra: dict[str, str] | None = None) -> str:
+    """Entry text for a registry work, with a known key."""
+    if work.bibtex:
+        return tidy_bibtex(work.bibtex, key, extra)
     fields = {"author": " and ".join(f"{f}, {g}".rstrip(", ") for f, g in work.authors),
               "title": _escape(work.title), "year": work.year or "",
               "doi": work.doi or "", "eprint": work.arxiv or "",
-              "archiveprefix": "arXiv" if work.arxiv else ""}
-    fields = {k: v for k, v in fields.items() if v}
-    w = max(map(len, fields))
-    body = ",\n".join(f"    {k.ljust(w)} = {{{v}}}" for k, v in fields.items())
-    return f"@misc{{{key},\n{body}\n}}"
+              "archiveprefix": "arXiv" if work.arxiv else "", **(extra or {})}
+    return format_entry("misc", key, fields)
+
+
+_DATE_LINE = re.compile(r"\b(?:\d{1,2}\s+)?(January|February|March|April|May|June|July|August|September|"
+                        r"October|November|December)\s+(\d{4})\b")
+
+
+def draft_date(header: str) -> tuple[str, str] | None:
+    """(year, month macro) of an Internet-Draft from its first-page header; the Expires line is skipped."""
+    for line in header.splitlines()[:40]:
+        if "expires" in line.lower():
+            continue
+        if m := _DATE_LINE.search(line):
+            return m.group(2), m.group(1)[:3].lower()
+    return None
 
 
 def _apply_identity(p: Proposal, entry: Entry, title: str, families: list[str], year: str | None) -> None:
@@ -346,7 +386,8 @@ def _apply_identity(p: Proposal, entry: Entry, title: str, families: list[str], 
 
 def propose(entry: Entry, bib: BibIndex, registry: Registry | None, *, title_search: bool = False,
             page_texts: list[str] | Callable[[], list[str]] | None = None,
-            taken_keys: set[str] | None = None, fetched: dict[str, str] | None = None) -> Proposal:
+            taken_keys: set[str] | None = None, fetched: dict[str, str] | None = None,
+            draft_header: Callable[[], str] | None = None) -> Proposal:
     """`page_texts` may be a callable: PDF text is then read only if nothing else identifies the work."""
     p = Proposal(entry.id)
     ids = discover_ids(entry)
@@ -368,10 +409,14 @@ def propose(entry: Entry, bib: BibIndex, registry: Registry | None, *, title_sea
         p.notes.append("no BibTeX match (offline)")
         return p
     work = None
+    extra: dict[str, str] = {}
     if entry.type == "ietf-draft":
         for name in _draft_names(entry):
             if (work := registry.datatracker(name.replace("rfc ", "rfc"))) is not None:
                 p.source = "datatracker"
+                if work.year is None and draft_header and (date := draft_date(draft_header())):
+                    extra = {"year": date[0], "month": date[1]}  # datatracker leaves some editions undated
+                    work = Work(**{**work.__dict__, "year": date[0]})
                 break
     for doi, how in ([] if work else ids.dois):
         if (work := registry.crossref(doi)) is not None:
@@ -400,6 +445,9 @@ def propose(entry: Entry, bib: BibIndex, registry: Registry | None, *, title_sea
     elif (sim := similarity(work.title, entry.title)) < VERIFY_BAR:
         p.certain = False
         p.notes.append(f"registry title differs ({sim:.2f}): {work.title}")
+    if p.source == "crossref-title" and p.certain:  # a title search is never applied without review
+        p.certain = False
+        p.notes.append(f"title search hit, review it: {work.title}")
     p.doi, p.year = work.doi, work.year
     p.authors = list(work.names) if work.names else [f"{f}, {g}".rstrip(", ") for f, g in work.authors] or None
     if known_key:  # the work already has an entry (in a .bib file, or proposed earlier in this run)
@@ -413,7 +461,7 @@ def propose(entry: Entry, bib: BibIndex, registry: Registry | None, *, title_sea
     else:
         p.bibkey = _bib_key(families, work.year, work.title, taken)
     taken.add(p.bibkey)
-    p.new_bibtex = build_bibtex(work, p.bibkey)
+    p.new_bibtex = build_bibtex(work, p.bibkey, extra)
     if fetched is not None:
         for ident in (work.doi, f"arxiv:{work.arxiv}" if work.arxiv else None):
             if ident:
@@ -448,10 +496,12 @@ def run_meta(cfg: Config, *, ids: list[str] | None = None, title_search: bool = 
             if e.bibkey and bib.get(e.bibkey) and e.doi and e.authors and e.year:
                 continue  # complete
             searchable = title_search and (not e.path.startswith(PROTECTED_PREFIX) or bool(ids))
-            pages = (lambda path=cfg.library_dir / e.path: pdf_first_pages(path)) \
-                if e.path.lower().endswith(".pdf") else None
+            path = cfg.library_dir / e.path
+            pages = (lambda path=path: pdf_first_pages(path)) if e.path.lower().endswith(".pdf") else None
+            header = (lambda path=path: path.read_text(encoding="utf-8", errors="replace")[:4000]) \
+                if e.type == "ietf-draft" and path.suffix.lower() == ".txt" else None
             proposals.append(propose(e, bib, registry, title_search=searchable, page_texts=pages, taken_keys=taken,
-                                     fetched=fetched))
+                                     fetched=fetched, draft_header=header))
     finally:
         if registry:
             registry.close()
