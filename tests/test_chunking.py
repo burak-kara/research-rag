@@ -278,4 +278,62 @@ def test_estimate_tokens():
 
 
 def test_chunker_version():
-    assert CHUNKER_VERSION == "2"
+    assert CHUNKER_VERSION == "3"
+
+
+def _h(text, section, level, page=1):
+    return Block("heading", text, page=page, section=section, level=level)
+
+
+def test_sibling_subsections_do_not_merge_across_their_parent():
+    doc = ParsedDoc([_h("5 Frames", "5", 1), Block("text", _body(480, "z"), page=1),
+                     _h("5.3 Ack", "5.3", 2), Block("text", _body(30, "a"), page=1),
+                     _h("5.4 Congestion", "5.4", 2), Block("text", _body(30, "b"), page=1),
+                     _h("6 Next", "6", 1), Block("text", _body(30, "c"), page=1)])
+    chunks = chunk_document(doc, target=500)
+    assert [c.sections for c in chunks] == [["5"], ["5.3", "5.4"], ["6"]]  # 6 is outside 5.3's parent
+    doc2 = ParsedDoc([_h("5 Frames", "5", 1), _h("5.3 Ack", "5.3", 2), Block("text", _body(30, "a"), page=1),
+                      _h("6.1 Other", "6.1", 2), Block("text", _body(30, "b"), page=1)])
+    (c,) = chunk_document(doc2, target=1000)  # a top-level start may take in anything: cited as a range
+    assert c.sections == ["5", "5.3", "6.1"]
+    assert [u for u in chunk_document(doc2, target=1)][-1].heading_path == ["6.1 Other"]  # not under "5 Frames"
+
+
+def test_child_merges_into_its_parent_and_records_both():
+    doc = ParsedDoc([_h("7.6 Persistent congestion", "7.6", 2), Block("text", _body(40, "a"), page=1),
+                     _h("7.6.1 Duration", "7.6.1", 3), Block("text", _body(40, "b"), page=1)])
+    (c,) = chunk_document(doc, target=500)
+    assert (c.section, c.sections) == ("7.6", ["7.6", "7.6.1"])
+
+
+def test_unnumbered_subheading_inherits_the_enclosing_section():
+    doc = ParsedDoc([_h("4.2.3 Efficiency", "4.2.3", 3), Block("text", _body(600, "a"), page=1),
+                     _h("Operational Efficiency Ranges", None, 4), Block("text", _body(600, "b"), page=2),
+                     _h("References", None, 4), Block("text", _body(600, "c"), page=3)])
+    chunks = chunk_document(doc, target=500)
+    by_head = {c.heading_path[-1]: c.section for c in chunks}
+    assert by_head["Operational Efficiency Ranges"] == "4.2.3"
+    assert by_head["References"] is None  # back matter is not part of the last section
+
+
+def test_unnumbered_chapter_titles_become_the_root_of_their_chapter():
+    doc = ParsedDoc([
+        _h("INTRODUCTION AND RESEARCH SCOPE", None, 1), _h("1.5 Thesis Outline", "1.5", 2),
+        Block("text", _body(600, "a")),
+        _h("Chapter 2", None, 3), _h("BACKGROUND AND STATE OF THE ART", None, 3), Block("text", _body(600, "b")),
+        _h("2.1 Foundations", "2.1", 2), Block("text", _body(600, "c")),
+    ])
+    chunks = chunk_document(doc, target=500)
+    paths = [c.heading_path for c in chunks]
+    assert ["INTRODUCTION AND RESEARCH SCOPE", "1.5 Thesis Outline"] in paths
+    assert ["BACKGROUND AND STATE OF THE ART", "2.1 Foundations"] in paths
+    assert all(not (p[:1] == ["INTRODUCTION AND RESEARCH SCOPE"] and len(p) > 1 and p[1].startswith("2.")) for p in paths)
+    chapter = next(c for c in chunks if "b alpha" in c.text)
+    assert chapter.heading_path == ["BACKGROUND AND STATE OF THE ART"] and chapter.section is None
+
+
+def test_top_level_numbering_change_keeps_normal_pops():
+    doc = ParsedDoc([_h("1 Intro", "1", 1), Block("text", "a"), _h("2 Conventions", "2", 1), Block("text", "b"),
+                     _h("2.1 Terms", "2.1", 2), Block("text", "c")])
+    chunks = chunk_document(doc, target=1)
+    assert chunks[-1].heading_path == ["2 Conventions", "2.1 Terms"]

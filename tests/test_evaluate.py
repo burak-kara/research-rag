@@ -166,3 +166,12 @@ def test_cli_eval_reports_embedding_config_mismatch(cfg, monkeypatch, capsys):
     assert cli.main(["eval"]) == 1
     err = capsys.readouterr().err
     assert err.strip() == "Index built with a different embedding config (model_digest: stale ≠ fake) — run: research-rag index"
+
+
+def test_section_match_uses_every_covered_section():
+    from types import SimpleNamespace
+    from research_rag.evaluate import Question, run_eval
+    hit = SimpleNamespace(doc_id="rfc9221", section="5.3", sections=["5.3", "5.4"])
+    s = SimpleNamespace(search=lambda q, k: [hit])
+    r = run_eval(s, [Question("q", "rfc9221", "5.4", "seed")], k=3)
+    assert r.section_recall == 1.0

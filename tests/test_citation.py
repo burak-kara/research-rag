@@ -43,3 +43,15 @@ def test_missing_parts_drop_their_separators():
     assert format_citation(doc("Smith 2024", "paper"), ch()) == "Smith 2024"
     assert format_citation(doc("Smith 2024", "paper"), ch(section="2")) == "Smith 2024, §2"
     assert format_citation(doc("Smith 2024", "paper"), ch(pages=(5, 6))) == "Smith 2024, p. 5–6"
+
+
+def test_citation_shows_the_range_of_covered_sections():
+    from research_rag.citation import format_citation
+    from conftest import doc_rec
+    from research_rag.store import ChunkRecord
+    def ch(sections):
+        return ChunkRecord(1, "d", 0, "t", ["5 Frames"], sections[0], 3, 3, None, None, None, 10, sections=sections)
+    doc = doc_rec("d", type="ietf-draft", cite_as="RFC 9221")
+    assert format_citation(doc, ch(["5.3", "5.4"])) == "RFC 9221, §5.3–5.4, p. 3"
+    assert format_citation(doc, ch(["7.6", "7.6.1"])) == "RFC 9221, §7.6, p. 3"
+    assert format_citation(doc, ch(["5", "5.3", "5.4"])) == "RFC 9221, §5, p. 3"

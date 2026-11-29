@@ -2,11 +2,11 @@
 import math
 import re
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from research_rag.blocks import ParsedDoc
 
-CHUNKER_VERSION = "2"
+CHUNKER_VERSION = "3"
 
 _CHARS_PER_TOKEN = 3.5
 _PREFIX_RESERVE = 64  # tokens left for the embedding prefix
@@ -28,6 +28,13 @@ class Chunk:
     page_label_start: str | None
     page_label_end: str | None
     anchor: str | None
+    sections: list[str] = field(default_factory=list)  # every section the chunk covers, in order
+
+
+# Unnumbered headings that end a document's numbered body: they do not inherit the enclosing section.
+_BACK_MATTER_RE = re.compile(r"^(references|bibliography|acknowledge?ments?|authors?'? addresses?|contributors|"
+                             r"index|glossary|abbreviations|acronyms|list of )", re.IGNORECASE)
+_CHAPTER_LABEL_RE = re.compile(r"^(chapter|chapitre|part|partie)\s+\w+$", re.IGNORECASE)
 
 
 def estimate_tokens(text: str) -> int:
@@ -198,27 +205,69 @@ def _pack(paras: list[_Para], limit: int) -> list[tuple[str, list[_Para]]]:
     return pieces
 
 
+def _top(section: str) -> str:
+    return section.split(".", 1)[0]
+
+
 def _units(doc: ParsedDoc) -> list[_Unit]:
-    """A unit is a heading plus the blocks up to the next heading; blocks before the first heading form their own."""
+    """A unit is a heading plus the blocks up to the next heading; blocks before the first heading form their own.
+
+    An unnumbered heading takes the section of its nearest numbered ancestor (except back matter), so its
+    text is cited inside that section. When a deeper numbered heading starts a new top-level number (1.5 ->
+    2.1) the chapter heading was unnumbered: the unnumbered headings just before it become the new root.
+    """
     units: list[_Unit] = []
-    stack: list[tuple[int, str]] = []
+    stack: list[tuple[int, str, str | None]] = []  # (level, heading text, own section)
+    chapter: str | None = None  # top-level number of the last numbered heading
+    trailing: list[_Unit] = []  # units of unnumbered headings since the last numbered heading
     cur: _Unit | None = None
     for b in doc.blocks:
         if not b.text.strip():
             continue
         if b.kind == "heading":
             level = max(b.level, 1)
+            if b.section:
+                top = _top(b.section)
+                if chapter is not None and top != chapter and level > 1:
+                    titles = [u for u in trailing if not _CHAPTER_LABEL_RE.match(u.heading_path[-1])] or trailing
+                    root = titles[-1].heading_path[-1] if titles else None
+                    stack = [(1, root, None)] if root else []
+                    for u in trailing:
+                        u.heading_path, u.section = ([root] if root else []), None
+                chapter, trailing = top, []
             while stack and stack[-1][0] >= level:
                 stack.pop()
-            stack.append((level, b.text))
-            cur = _Unit([t for _, t in stack], b.section, b.anchor, [_Para(f"{'#' * level} {b.text}", b.page, True)])
+            inherited = None
+            if not b.section and not _BACK_MATTER_RE.match(b.text):
+                inherited = next((sec for _, _, sec in reversed(stack) if sec), None)
+            stack.append((level, b.text, b.section))
+            cur = _Unit([t for _, t, _ in stack], b.section or inherited, b.anchor,
+                        [_Para(f"{'#' * level} {b.text}", b.page, True)])
             units.append(cur)
+            if not b.section:
+                trailing.append(cur)
             continue
         if cur is None:
             cur = _Unit([], None, b.anchor, [])
             units.append(cur)
         cur.paras.append(_Para(b.text, b.page))
     return units
+
+
+def _same_parent(first: _Unit, unit: _Unit) -> bool:
+    """May `unit` share a chunk with `first`? Only under first's parent, so a citation never crosses it."""
+    if not first.heading_path:
+        return not unit.heading_path
+    parent = first.heading_path[:-1]
+    return unit.heading_path[: len(parent)] == parent
+
+
+def _covered(units: list[_Unit]) -> list[str]:
+    out: list[str] = []
+    for u in units:
+        if u.section and u.section not in out:
+            out.append(u.section)
+    return out
 
 
 def _label(page: int | None, labels: list[str] | None) -> str | None:
@@ -230,7 +279,7 @@ def _label(page: int | None, labels: list[str] | None) -> str | None:
 def chunk_document(doc: ParsedDoc, target: int = 500, cap: int = 1024) -> list[Chunk]:
     chunks: list[Chunk] = []
 
-    def emit(text: str, first: _Unit, paras: list[_Para]) -> None:
+    def emit(text: str, first: _Unit, paras: list[_Para], sections: list[str]) -> None:
         pages = [p.page for p in paras if p.page is not None]
         start, end = (min(pages), max(pages)) if pages else (None, None)
         chunks.append(
@@ -244,6 +293,7 @@ def chunk_document(doc: ParsedDoc, target: int = 500, cap: int = 1024) -> list[C
                 page_label_start=_label(start, doc.page_labels),
                 page_label_end=_label(end, doc.page_labels),
                 anchor=first.anchor,
+                sections=sections,
             )
         )
 
@@ -251,7 +301,8 @@ def chunk_document(doc: ParsedDoc, target: int = 500, cap: int = 1024) -> list[C
 
     def flush() -> None:
         if pending:
-            emit(_PARA_SEP.join(u.text for u in pending), pending[0], [p for u in pending for p in u.paras])
+            emit(_PARA_SEP.join(u.text for u in pending), pending[0], [p for u in pending for p in u.paras],
+                 _covered(pending))
             pending.clear()
 
     budget = cap - _PREFIX_RESERVE
@@ -259,9 +310,10 @@ def chunk_document(doc: ParsedDoc, target: int = 500, cap: int = 1024) -> list[C
         if estimate_tokens(unit.text) > budget:
             flush()
             for text, paras in _pack(unit.paras, _max_chars(budget)):
-                emit(text, unit, paras)
+                emit(text, unit, paras, _covered([unit]))
             continue
-        if pending and estimate_tokens(_PARA_SEP.join([*(u.text for u in pending), unit.text])) > target:
+        if pending and (not _same_parent(pending[0], unit)
+                        or estimate_tokens(_PARA_SEP.join([*(u.text for u in pending), unit.text])) > target):
             flush()
         pending.append(unit)
     flush()

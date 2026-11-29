@@ -3,7 +3,7 @@ import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     ord INTEGER NOT NULL, text TEXT NOT NULL, heading_path TEXT NOT NULL, section TEXT,
     page_start INTEGER, page_end INTEGER, page_label_start TEXT, page_label_end TEXT,
-    anchor TEXT, token_count INTEGER NOT NULL, vector BLOB NOT NULL,
+    anchor TEXT, token_count INTEGER NOT NULL, vector BLOB NOT NULL, sections TEXT,
     UNIQUE (doc_id, ord)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, heading, tokenize='unicode61');
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 _DOC_COLS = ("id, sha256, cite_as, title, edition, type, path, origin, status, error, chunker_version, scanned, "
             "n_chunks, indexed_at")
 _CHUNK_COLS = ("id, doc_id, ord, text, heading_path, section, page_start, page_end, "
-               "page_label_start, page_label_end, anchor, token_count")
+               "page_label_start, page_label_end, anchor, token_count, sections")
 
 
 @dataclass
@@ -73,6 +73,7 @@ class ChunkRecord:
     page_label_end: str | None
     anchor: str | None
     token_count: int
+    sections: list[str] = field(default_factory=list)  # every section the chunk covers; [] in old indexes
 
 
 def _now() -> str:
@@ -84,7 +85,7 @@ def _doc(row: sqlite3.Row | tuple) -> DocRecord:
 
 
 def _chunk(row: tuple) -> ChunkRecord:
-    return ChunkRecord(*row[:4], json.loads(row[4]), *row[5:])
+    return ChunkRecord(*row[:4], json.loads(row[4]), *row[5:12], sections=json.loads(row[12]) if row[12] else [])
 
 
 def _filters(doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None) -> tuple[str, list]:
@@ -107,6 +108,8 @@ class Store:
         self._conn.executescript(_SCHEMA)
         if "indexed_at" not in {r[1] for r in self._conn.execute("PRAGMA table_info(documents)")}:
             self._conn.execute("ALTER TABLE documents ADD COLUMN indexed_at TEXT")  # index built before it existed
+        if "sections" not in {r[1] for r in self._conn.execute("PRAGMA table_info(chunks)")}:
+            self._conn.execute("ALTER TABLE chunks ADD COLUMN sections TEXT")
 
     def close(self) -> None:
         self._conn.close()
@@ -174,11 +177,11 @@ class Store:
             for ch, vec, tokens in chunks:
                 cur = c.execute(
                     "INSERT INTO chunks (doc_id, ord, text, heading_path, section, page_start, page_end, "
-                    "page_label_start, page_label_end, anchor, token_count, vector) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "page_label_start, page_label_end, anchor, token_count, vector, sections) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (rec.id, ch.ord, ch.text, json.dumps(ch.heading_path, ensure_ascii=False), ch.section,
                      ch.page_start, ch.page_end, ch.page_label_start, ch.page_label_end, ch.anchor,
-                     tokens, vec.astype("<f4").tobytes()))
+                     tokens, vec.astype("<f4").tobytes(), json.dumps(ch.sections)))
                 heading = " › ".join([rec.cite_as, *ch.heading_path])
                 c.execute("INSERT INTO chunks_fts (rowid, text, heading) VALUES (?, ?, ?)",
                           (cur.lastrowid, ch.text, heading))

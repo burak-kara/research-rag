@@ -1,7 +1,7 @@
 """Hybrid BM25 + vector search with reciprocal rank fusion."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -47,6 +47,7 @@ class Hit:
     score: float
     page: int | None
     path: str
+    sections: list[str] = field(default_factory=list)
 
 
 class Searcher:
@@ -130,5 +131,5 @@ class Searcher:
             hits.append(Hit(chunk_id=cid, doc_id=doc.id, title=doc.title, cite_as=doc.cite_as, doc_type=doc.type,
                             section=ch.section, heading_path=ch.heading_path, text=ch.text,
                             citation=format_citation(doc, ch), score=fused[cid], page=ch.page_start,
-                            path=doc.path))
+                            path=doc.path, sections=ch.sections))
         return hits

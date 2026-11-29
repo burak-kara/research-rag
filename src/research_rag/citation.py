@@ -5,7 +5,19 @@ from research_rag.store import ChunkRecord, DocRecord
 _PAGED_TYPES = {"paper", "spec-pdf", "ietf-draft"}
 
 
+def _top_sections(sections: list[str]) -> list[str]:
+    """Drop sections nested in an earlier one: [7.6, 7.6.1, 7.7] -> [7.6, 7.7]."""
+    out: list[str] = []
+    for s in sections:
+        if not any(s.startswith(t + ".") for t in out):
+            out.append(s)
+    return out
+
+
 def _section_part(ch: ChunkRecord) -> str | None:
+    tops = _top_sections(ch.sections)
+    if len(tops) > 1:
+        return f"§{tops[0]}–{tops[-1]}"
     if ch.section:
         return f"§{ch.section}"
     if ch.heading_path:

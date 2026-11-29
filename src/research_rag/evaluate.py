@@ -88,7 +88,8 @@ def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
         section_ok = True
         if question.section is not None:
             section_total += 1
-            section_ok = any(h.doc_id == question.doc_id and _section_matches(h.section, question.section)
+            section_ok = any(h.doc_id == question.doc_id
+                             and any(_section_matches(s, question.section) for s in (getattr(h, "sections", None) or [h.section]))
                              for h in hits)
             section_hits += section_ok
         if not (doc_ok and section_ok):
