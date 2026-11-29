@@ -83,8 +83,8 @@ uv run research-rag eval --rerank                           # same, with the exp
 Reranking is experimental and off by default. `RESEARCH_RAG_RERANK=1` turns it on for the MCP server:
 a local cross-encoder (`RESEARCH_RAG_RERANK_MODEL`, default `BAAI/bge-reranker-v2-m3`, 2.2 GB download
 on first use) reorders the top 15 fused hits, reading the first 512 tokens of each. It must be a
-sequence-classification model; anything else is refused. On an M1 Pro it adds about 1.5 s per
-query, and it did not pass its quality gate: on the seed questions MRR fell from 0.794 to 0.724.
+sequence-classification model; anything else is refused. On an M1 Pro it adds about 1.5 s p50
+per query (p95 up to 3.9 s), and it did not pass its quality gate: on the seed questions MRR fell from 0.794 to 0.724.
 If it fails to load, search falls back to the fused order and says so in its `note`.
 
 Link documents to BibTeX entries and fill `doi`, `authors`, `year` and `bibkey` in the manifest.
