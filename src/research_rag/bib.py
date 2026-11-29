@@ -33,7 +33,7 @@ def plain(value: str) -> str:
         warnings.simplefilter("ignore")
         try:
             text = _LATEX.latex_to_text(value)
-        except Exception:  # pylatexenc rejects some malformed input; fall back to stripping braces
+        except Exception:  # noqa: BLE001 - pylatexenc rejects some malformed input; fall back to stripping braces
             text = value.replace("{", "").replace("}", "")
     return " ".join(text.split())
 
@@ -244,13 +244,16 @@ def insert_entries(path: Path, entries: list[str]) -> None:
     """Insert entry texts into a `.bib` file, each before the first entry whose key sorts after it.
 
     Keys compare with `str.casefold`. Every byte of the existing file stays as it is; the file is
-    replaced atomically. A key that the file already has, in any case, raises `ValueError`.
+    replaced atomically. A key that the file already has, in any case, raises `ValueError`, and so
+    does any text that is not exactly one entry (a second `@` block, unbalanced braces).
     """
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     for new in entries:
         m = _BLOCK_KEY.match(new)
-        if m is None:
-            raise ValueError(f"not a BibTeX entry: {new[:60]!r}")
+        parsed = bibtexparser.parse_string(new)
+        if (m is None or len(parsed.blocks) != 1 or len(parsed.entries) != 1 or parsed.entries[0].key != m.group(1)
+                or _BLOCK_START.search(new, 1) or not new.rstrip().endswith("}")):
+            raise ValueError(f"not exactly one well-formed BibTeX entry: {new[:60]!r}")  # network text is untrusted
         key = m.group(1).casefold()
         at = None
         for start in (b.start() for b in _BLOCK_START.finditer(text)):

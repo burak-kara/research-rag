@@ -190,3 +190,17 @@ def test_insert_entries_refuses_a_key_that_exists_in_another_case(cfg):
     with pytest.raises(ValueError, match="Beta2020B"):
         insert_entries(cfg.library_dir / "references.bib", ["@misc{Beta2020B,\n    title = {X}\n}"])
     assert (cfg.library_dir / "references.bib").read_text() == SORTED
+
+
+@pytest.mark.parametrize("bad", [
+    "@misc{x1,\n    title = {A}\n}\n@misc{beta2020b,\n    title = {Forged}\n}",  # a second block
+    "@misc{x1,\n    title = {A}}\n@misc{beta2020b, title = {Forged}\n}",       # a block inside a field
+    "@misc{x1,\n    title = {A\n}",                                              # unbalanced braces
+    "@misc{x1,\n    title = {A}} @misc{beta2020b, title = {Forged}\n}",       # a block on the same line
+    "not an entry",
+])
+def test_insert_entries_refuses_text_that_is_not_exactly_one_entry(cfg, bad):
+    put(cfg, "references.bib", SORTED.encode())
+    with pytest.raises(ValueError, match="not exactly one"):
+        insert_entries(cfg.library_dir / "references.bib", [bad])
+    assert (cfg.library_dir / "references.bib").read_text() == SORTED
