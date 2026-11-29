@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "embeddinggemma-2"
@@ -51,10 +54,33 @@ def _home_from_env(value: str) -> Path:
     return home.resolve()
 
 
-def load_config() -> Config:
+def _resolve_home() -> Path:
     home = os.environ.get("RESEARCH_RAG_HOME")
+    return _home_from_env(home) if home else _repo_root()
+
+
+def load_env_file() -> None:
+    """Copy <home>/.env into os.environ. Variables already set win; blank values are skipped.
+
+    Only the entry points call this, once, before anything reads the environment.
+    """
+    path = _resolve_home() / ".env"  # never a search from the current directory
+    if not path.is_file():
+        return
+    try:
+        values = dotenv_values(path)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    for key, value in values.items():
+        if key == "RESEARCH_RAG_HOME":  # the file is found through RESEARCH_RAG_HOME, so it cannot move itself
+            print(f"warning: {path}: RESEARCH_RAG_HOME is ignored here; set it in the environment", file=sys.stderr)
+        elif value:
+            os.environ.setdefault(key, value)
+
+
+def load_config() -> Config:
     return Config(
-        home=_home_from_env(home) if home else _repo_root(),
+        home=_resolve_home(),
         ollama_url=os.environ.get("RESEARCH_RAG_OLLAMA_URL", DEFAULT_OLLAMA_URL),
         model=os.environ.get("RESEARCH_RAG_MODEL", DEFAULT_MODEL),
     )

@@ -11,6 +11,15 @@ from research_rag.embed import DOC_PREFIX, QUERY_PREFIX, EmbedError
 from research_rag.store import DocRecord, Store
 
 
+@pytest.fixture(autouse=True)
+def _no_env_file(request, monkeypatch):
+    """Keep the owner's real .env out of tests: entry points skip it unless marked real_env_file."""
+    if "real_env_file" not in request.keywords:
+        from research_rag import cli, server
+        monkeypatch.setattr(cli, "load_env_file", lambda: None)
+        monkeypatch.setattr(server, "load_env_file", lambda: None)
+
+
 @pytest.fixture
 def cfg(tmp_path, monkeypatch) -> Config:
     monkeypatch.setenv("RESEARCH_RAG_HOME", str(tmp_path))

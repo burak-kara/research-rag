@@ -9,7 +9,7 @@ from typing import get_args
 import httpx
 import yaml
 
-from research_rag.config import ConfigError, load_config
+from research_rag.config import ConfigError, load_config, load_env_file
 from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.fetch import run_fetch
@@ -222,6 +222,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        load_env_file()
         return args.func(args)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)

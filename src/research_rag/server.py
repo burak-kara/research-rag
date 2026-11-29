@@ -11,7 +11,7 @@ from mcp.server.mcpserver import MCPServer
 
 from research_rag.bib import load_bib
 from research_rag.citation import format_citation
-from research_rag.config import Config, ConfigError, load_config
+from research_rag.config import Config, ConfigError, load_config, load_env_file
 from research_rag.embed import Embedder, EmbedError, make_embedder
 from research_rag.manifest import DocType, Manifest
 from research_rag.rerank import make_reranker
@@ -141,6 +141,7 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
 
 def main() -> None:
     try:
+        load_env_file()
         cfg = load_config()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)

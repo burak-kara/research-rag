@@ -15,6 +15,7 @@ dependencies = [
     "numpy>=2.5.5",
     "pathspec>=1.1.1",
     "pypdf>=7.2.0",
+    "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
 ]
 
@@ -27,7 +28,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
-markers = ["slow: runs Docling models"]
+markers = [
+    "slow: runs Docling models",
+    "real_env_file: let cli.main and server.main read $RESEARCH_RAG_HOME/.env",
+]
 # Third-party Docling deprecation noise (not raised by research-rag code).
 filterwarnings = [
     "ignore:`force_full_page_ocr` is deprecated:DeprecationWarning",
