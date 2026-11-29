@@ -9,6 +9,7 @@
 - `uv run research-rag add SOURCE` copies a file or URL into `library/` and registers it.
 - `uv run research-rag index`, `uv run research-rag status`, `uv run research-rag eval`.
 - `uv run research-rag meta [--apply] [--id ID] [--offline] [--title-search]` links documents to BibTeX entries.
+- `uv run research-rag fetch [--key KEY] [--download]` downloads open-access copies of BibTeX works with no file.
 
 ## Global constraints
 
@@ -23,6 +24,7 @@
 - `index/` is gitignored.
 - Documents stay where the user puts them under `library/`. The manifest records each one's POSIX path relative to `library/`. `research-rag scan` registers new files; `library/.ragignore` (gitignore syntax) excludes files from scan.
 - BibTeX: `library/references.bib` is primary; other `.bib` files under `library/` only add new works. A manifest `bibkey` links a document to its entry. Only public identifiers go to Crossref/arXiv/datatracker unless `--title-search`; never title-search `own-work/`.
+- `research-rag fetch` takes only legal open-access copies (arXiv, IETF, RFC Editor, OpenAlex `is_oa`); it never bypasses a paywall or a site that refuses scripts.
 - Supported formats: `.pdf`, `.html`/`.htm`, and `.txt` (treated as a plain-text Internet-Draft). Anything else is unsupported.
 - Every edition is indexed equally. Citations use the manifest's `cite_as`, which includes the edition.
 - A document that fails is recorded with `status='failed'` and an error string. It never aborts a run or disappears silently.

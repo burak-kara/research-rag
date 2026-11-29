@@ -12,6 +12,7 @@ from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
+from research_rag.fetch import run_fetch
 from research_rag.meta import run_meta
 from research_rag.search import Searcher
 from research_rag.store import Store
@@ -136,6 +137,27 @@ def _cmd_meta(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fetch(args: argparse.Namespace) -> int:
+    try:
+        report = run_fetch(load_config(), keys=args.keys, download=args.download)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    order = ["downloaded", "would-download", "manual", "failed", "exists", "not-a-document"]
+    for status in order:
+        items = report.by_status(status)
+        if not items:
+            continue
+        print(f"{status} ({len(items)}):")
+        for i in items:
+            print(f"  {i.key}\t{i.detail}\t{i.title[:70]}".rstrip("\t"))
+    if report.by_status("downloaded"):
+        print("next: uv run research-rag index")
+    if not args.download:
+        print("dry run: nothing downloaded (use --download)")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="research-rag", description="Local RAG over a research document library")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +191,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_meta.add_argument("--offline", action="store_true", help="use only the library's .bib files")
     p_meta.add_argument("--apply", action="store_true", help="write the proposals to the manifest")
     p_meta.set_defaults(func=_cmd_meta)
+
+    p_fetch = sub.add_parser("fetch", help="download open-access copies of BibTeX works with no library file")
+    p_fetch.add_argument("--key", dest="keys", action="append", metavar="KEY", help="only this entry (repeatable)")
+    p_fetch.add_argument("--download", action="store_true", help="download and register (default: report only)")
+    p_fetch.set_defaults(func=_cmd_fetch)
 
     p_eval = sub.add_parser("eval", help="run eval/questions.yaml and report recall@k")
     p_eval.add_argument("--k", type=int, default=8)

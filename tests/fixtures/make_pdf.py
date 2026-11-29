@@ -56,3 +56,9 @@ def make_spec_pdf(path: Path) -> None:
     writer.set_page_label(1, 2, style="/D", start=1)
     writer.write(path)
     raw.unlink()
+
+
+def make_pdf(path: Path, paragraphs: list[str]) -> None:
+    """One-page PDF holding `paragraphs` as body text."""
+    body = getSampleStyleSheet()["BodyText"]
+    SimpleDocTemplate(str(path), pagesize=A4).build([Paragraph(p, body) for p in paragraphs])

@@ -93,6 +93,20 @@ titles, but never for documents under `own-work/` unless they are named with `--
 `RESEARCH_RAG_CROSSREF_MAILTO` to join Crossref's polite pool. `meta` changes `title` and `cite_as` only
 where they still hold the scan default, and lists the documents that will re-embed.
 
+Fetch open-access copies of BibTeX works that have no file in the library. It prints a report by
+default; `--download` saves each file, checks it, registers it and links its `bibkey`:
+
+```sh
+uv run research-rag fetch                   # dry run: what can be downloaded, what needs a manual download
+uv run research-rag fetch --download        # download, then run `uv run research-rag index`
+uv run research-rag fetch --key KEY --download
+```
+
+Sources are arXiv, the IETF archive, the RFC Editor and OpenAlex's open-access locations for a DOI.
+A file is kept only if it is a real PDF (or plain-text draft) and its first page carries at least 80%
+of the title's words. Paywalled works, and open-access copies whose site refuses scripts, are listed
+as `manual` with their link. Websites, repositories and books are listed as `not-a-document`.
+
 If the embedding model, prefixes or chunker version change, the next `research-rag index` rebuilds the whole
 index instead of mixing vectors.
 
