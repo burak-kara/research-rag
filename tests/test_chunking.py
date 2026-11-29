@@ -319,7 +319,7 @@ def test_unnumbered_subheading_inherits_the_enclosing_section():
 def test_unnumbered_chapter_titles_become_the_root_of_their_chapter():
     doc = ParsedDoc([
         _h("INTRODUCTION AND RESEARCH SCOPE", None, 1), _h("1.5 Thesis Outline", "1.5", 2),
-        Block("text", _body(600, "a")),
+        Block("text", _body(600, "a")), _h("Sub", None, 3), Block("text", _body(600, "s")),
         _h("Chapter 2", None, 3), _h("BACKGROUND AND STATE OF THE ART", None, 3), Block("text", _body(600, "b")),
         _h("2.1 Foundations", "2.1", 2), Block("text", _body(600, "c")),
     ])
@@ -328,6 +328,8 @@ def test_unnumbered_chapter_titles_become_the_root_of_their_chapter():
     assert ["INTRODUCTION AND RESEARCH SCOPE", "1.5 Thesis Outline"] in paths
     assert ["BACKGROUND AND STATE OF THE ART", "2.1 Foundations"] in paths
     assert all(not (p[:1] == ["INTRODUCTION AND RESEARCH SCOPE"] and len(p) > 1 and p[1].startswith("2.")) for p in paths)
+    sub = next(c for c in chunks if "s alpha" in c.text)
+    assert (sub.heading_path, sub.section) == (["INTRODUCTION AND RESEARCH SCOPE", "1.5 Thesis Outline", "Sub"], "1.5")
     chapter = next(c for c in chunks if "b alpha" in c.text)
     assert chapter.heading_path == ["BACKGROUND AND STATE OF THE ART"] and chapter.section is None
 
@@ -337,3 +339,9 @@ def test_top_level_numbering_change_keeps_normal_pops():
                      _h("2.1 Terms", "2.1", 2), Block("text", "c")])
     chunks = chunk_document(doc, target=1)
     assert chunks[-1].heading_path == ["2 Conventions", "2.1 Terms"]
+
+
+def test_appendix_subsection_stays_under_its_appendix():
+    doc = ParsedDoc([_h("9. Security", "9", 1), Block("text", "a"), _h("Appendix A.  Changes", "Appendix A", 1),
+                     Block("text", "b"), _h("A.1.  Since -17", "A.1", 2), Block("text", "c")])
+    assert chunk_document(doc, target=1)[-1].heading_path == ["Appendix A.  Changes", "A.1.  Since -17"]

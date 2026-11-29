@@ -9,7 +9,7 @@ from research_rag.blocks import ParsedDoc
 CHUNKER_VERSION = "3"
 
 _CHARS_PER_TOKEN = 3.5
-_PREFIX_RESERVE = 64  # tokens left for the embedding prefix
+PREFIX_RESERVE = 64  # tokens left for the embedding prefix
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _HEADING_LINE_RE = re.compile(r"#{1,6} [^\n]*")
 _TABLE_SEPARATOR_RE = re.compile(r"[|\s:-]*-[|\s:-]*")
@@ -206,7 +206,8 @@ def _pack(paras: list[_Para], limit: int) -> list[tuple[str, list[_Para]]]:
 
 
 def _top(section: str) -> str:
-    return section.split(".", 1)[0]
+    """Top-level part of a section number: "2.1" -> "2", "Appendix A" and "A.1" -> "A"."""
+    return re.sub(r"^(appendix|annex)\s+", "", section, flags=re.IGNORECASE).split(".", 1)[0]
 
 
 def _units(doc: ParsedDoc) -> list[_Unit]:
@@ -229,11 +230,8 @@ def _units(doc: ParsedDoc) -> list[_Unit]:
             if b.section:
                 top = _top(b.section)
                 if chapter is not None and top != chapter and level > 1:
-                    titles = [u for u in trailing if not _CHAPTER_LABEL_RE.match(u.heading_path[-1])] or trailing
-                    root = titles[-1].heading_path[-1] if titles else None
+                    root = _rebase_chapter(trailing)
                     stack = [(1, root, None)] if root else []
-                    for u in trailing:
-                        u.heading_path, u.section = ([root] if root else []), None
                 chapter, trailing = top, []
             while stack and stack[-1][0] >= level:
                 stack.pop()
@@ -252,6 +250,22 @@ def _units(doc: ParsedDoc) -> list[_Unit]:
             units.append(cur)
         cur.paras.append(_Para(b.text, b.page))
     return units
+
+
+def _rebase_chapter(trailing: list[_Unit]) -> str | None:
+    """Make the chapter title (the last unnumbered heading) the root of its chapter; return it.
+
+    Only the units from the last "Chapter N" label on move under the root. Earlier ones are
+    subheadings of the previous chapter's last section and keep their path and section.
+    """
+    if not trailing:
+        return None
+    labels = [i for i, u in enumerate(trailing) if _CHAPTER_LABEL_RE.match(u.heading_path[-1])]
+    moved = trailing[labels[-1] if labels else -1:]
+    root = moved[-1].heading_path[-1]
+    for u in moved:
+        u.heading_path, u.section = [root], None
+    return root
 
 
 def _same_parent(first: _Unit, unit: _Unit) -> bool:
@@ -305,7 +319,7 @@ def chunk_document(doc: ParsedDoc, target: int = 500, cap: int = 1024) -> list[C
                  _covered(pending))
             pending.clear()
 
-    budget = cap - _PREFIX_RESERVE
+    budget = cap - PREFIX_RESERVE
     for unit in _units(doc):
         if estimate_tokens(unit.text) > budget:
             flush()
