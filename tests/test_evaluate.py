@@ -273,3 +273,107 @@ def test_cli_eval_prints_multi_source_lines(cfg, monkeypatch, capsys):
     assert "distinct docs@8: 1.0 (mean)" in out
     assert "multi-source: 1 questions, group recall@8 0.500, complete@8 0.000" in out
     assert "  missing: e" in out
+
+
+# --- follow-up mode -----------------------------------------------------------------------
+
+class FollowStub:
+    """Searcher stub keyed by (query, filtered doc_id or None); records every call."""
+
+    def __init__(self, results, other):
+        self.results = results
+        self.other = other
+        self.calls = []
+
+    def search(self, q, k=8, doc_ids=None):
+        d = doc_ids[0] if doc_ids else None
+        self.calls.append((q, d))
+        return self.results.get((q, d), [])[:k]
+
+    def search_with_sources(self, q, k=8):
+        from research_rag.search import SearchResult
+        self.calls.append((q, None))
+        return SearchResult(self.results.get((q, None), [])[:k], self.other.get(q, []))
+
+
+STEER_TWO_GROUPS = Question("s", ((Place("hls", "7"),), (Place("dash", "5"),)), "seed")
+
+
+def stub_with_follow_up():
+    from research_rag.search import SourceHint
+    return FollowStub({("s", None): [hit("hls", "7")], ("s", "dash"): [hit("dash", "5")]},
+                      {"s": [SourceHint("dash", "DASH", 23, 2)]})
+
+
+def stub_with_one_source():
+    return FollowStub({("s", None): [hit("hls", "7")]}, {})
+
+
+def test_follow_up_finds_group_outside_top_k():
+    r = run_eval(stub_with_follow_up(), [STEER_TWO_GROUPS], k=8, follow=8, follow_other=4)
+    assert r.groups == [(2, 2)] and r.complete == 1.0 and r.reach == [(2, 2)]
+    assert r.doc_recall == 1.0 and r.section_recall == 1.0 and r.missing == {}
+
+
+def test_follow_up_without_other_sources_ignores_them():
+    s = stub_with_follow_up()
+    r = run_eval(s, [STEER_TWO_GROUPS], k=8, follow=8, follow_other=0)
+    assert r.groups == [(1, 2)] and ("s", "dash") not in s.calls and ("s", "hls") in s.calls
+    assert r.reach == [(2, 2)]  # reach still sees dash in other_sources
+
+
+def test_follow_up_budget_is_shared():
+    s = stub_with_follow_up()
+    run_eval(s, [STEER_TWO_GROUPS], k=8, follow=1, follow_other=1)
+    assert s.calls == [("s", None), ("s", "dash")]  # 0 hit docs + 1 other source
+
+
+def test_follow_up_uses_follow_k():
+    s = FollowStub({("s", None): [hit("hls", "1")], ("s", "hls"): [hit("hls", "x")] * 5 + [hit("hls", "7")]}, {})
+    assert run_eval(s, [STEER_TWO_GROUPS], follow=2, follow_k=5).groups == [(0, 2)]
+    assert run_eval(s, [STEER_TWO_GROUPS], follow=2, follow_k=6).groups == [(1, 2)]
+
+
+def test_follow_up_keeps_rank_from_first_search():
+    r = run_eval(stub_with_follow_up(), [STEER_TWO_GROUPS], k=8, follow=8, follow_other=4)
+    assert r.ranks == [1] and r.distinct_docs == [1] and len(r.latencies_s) == 1
+
+
+def test_follow_up_with_fewer_sources_than_n():
+    r = run_eval(stub_with_one_source(), [STEER_TWO_GROUPS], k=8, follow=8, follow_other=4)
+    assert r.groups == [(1, 2)] and r.missing == {"s": ["dash §5"]} and r.reach == [(1, 2)]
+
+
+def test_follow_zero_is_unchanged():
+    s = stub_with_follow_up()
+    r = run_eval(s, [STEER_TWO_GROUPS], k=8)
+    assert s.calls == [("s", None)] and r.groups == [(1, 2)] and r.reach == []
+
+
+def test_group_reach():
+    from research_rag.evaluate import EvalResult
+    assert EvalResult(1, 1.0, 1.0, [], reach=[(1, 2), (2, 2)]).group_reach == 0.75
+    assert EvalResult(1, 1.0, 1.0, []).group_reach == 0.0
+
+
+def test_cli_eval_follow_flags(cfg, monkeypatch, capsys):
+    from conftest import chunk, doc_rec
+    from research_rag.store import Store
+
+    store = Store(cfg.index_path)
+    vec = FakeEmbedder().embed("x")[0]
+    store.replace_document(doc_rec("d"), [(chunk(0, "alpha beta", ["H"], section="1"), vec, 5)])
+    store.replace_document(doc_rec("e"), [(chunk(0, "gamma", ["H"]), vec, 5)])
+    store.close()
+    monkeypatch.setattr(cli, "make_embedder", lambda c: FakeEmbedder())
+    _write_questions(cfg, "questions:\n  - q: alpha\n    expected:\n      - [{doc_id: d, section: '1'}]\n"
+                          "      - [{doc_id: e}]\n    source: seed\n")
+    assert cli.main(["eval", "--follow", "8", "--follow-other", "4", "--follow-k", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "follow-up: 8 searches × k=5, 4 from other_sources" in out
+    assert "group reach: 1.000" in out
+    assert cli.main(["eval", "--follow", "2", "--follow-other", "3"]) == 2  # M > B is an error
+    assert "--follow-other" in capsys.readouterr().err
+    assert cli.main(["eval"]) == 0
+    out = capsys.readouterr().out
+    assert "follow-up" not in out and "group reach" not in out

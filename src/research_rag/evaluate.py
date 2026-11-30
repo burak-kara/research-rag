@@ -45,6 +45,14 @@ class EvalResult:
     groups: list[tuple[int, int]] = field(default_factory=list)
     distinct_docs: list[int] = field(default_factory=list)  # distinct doc_ids in the top k, per question
     missing: dict[str, list[str]] = field(default_factory=dict)  # multi-group question -> groups it missed
+    # Follow-up mode only: (groups whose document is in the first search's hits or other_sources, groups total),
+    # for each question with two or more groups
+    reach: list[tuple[int, int]] = field(default_factory=list)
+
+    @property
+    def group_reach(self) -> float:
+        total = sum(t for _, t in self.reach)
+        return sum(s for s, _ in self.reach) / total if total else 0.0
 
     @property
     def group_recall(self) -> float:
@@ -174,22 +182,47 @@ def _label(group: tuple[Place, ...]) -> str:
     return " | ".join(p.doc_id + (f" §{p.section}" if p.section else "") for p in group)
 
 
-def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
+def _follow_up_docs(hits, other_sources, follow: int, follow_other: int) -> list[str]:
+    """Documents the client searches next: the first hit documents, then the first other_sources."""
+    hit_docs = list(dict.fromkeys(h.doc_id for h in hits))[:follow - follow_other]
+    return hit_docs + [s.doc_id for s in other_sources[:follow_other]]
+
+
+def run_eval(searcher, questions: list[Question], k: int = 8, follow: int = 0, follow_other: int = 0,
+             follow_k: int = 5) -> EvalResult:
+    """Score one search per question; with follow > 0, also score the client's follow-up protocol.
+
+    Follow-up mode copies the MCP client: one unfiltered search, then one doc_ids search (k=follow_k) for each
+    of at most `follow` documents, `follow_other` of them taken from other_sources. Recall, groups and
+    missing are scored on the union of all hits; rank, latency and distinct docs stay from the first search.
+    """
     doc_hits = section_hits = section_total = 0
     misses: list[tuple[str, list[str]]] = []
     ranks: list[int | None] = []
     latencies: list[float] = []
     groups: list[tuple[int, int]] = []
+    reach: list[tuple[int, int]] = []
     distinct: list[int] = []
     missing: dict[str, list[str]] = {}
     for question in questions:
         start = time.perf_counter()
-        hits = searcher.search(question.q, k=k)
+        if follow:
+            first = searcher.search_with_sources(question.q, k=k)
+            hits, other = first.hits, first.other_sources
+        else:
+            hits, other = searcher.search(question.q, k=k), []
         latencies.append(time.perf_counter() - start)
         distinct.append(len({h.doc_id for h in hits}))
         places = [p for group in question.expected for p in group]
         rank = next((i for i, h in enumerate(hits, start=1) if any(_is_answer(h, p) for p in places)), None)
         ranks.append(rank)
+        if follow and len(question.expected) > 1:
+            seen = {h.doc_id for h in hits} | {s.doc_id for s in other}
+            reach.append((sum(any(p.doc_id in seen for p in g) for g in question.expected), len(question.expected)))
+        top = [h.doc_id for h in hits]
+        if follow:
+            for d in _follow_up_docs(hits, other, follow, follow_other):
+                hits = hits + searcher.search(question.q, k=follow_k, doc_ids=[d])
         doc_ok = all(any(h.doc_id == p.doc_id for h in hits for p in group) for group in question.expected)
         doc_hits += doc_ok
         found = [any(_is_answer(h, p) for h in hits for p in group) for group in question.expected]
@@ -203,7 +236,8 @@ def run_eval(searcher, questions: list[Question], k: int = 8) -> EvalResult:
             if not all(found):
                 missing[question.q] = [_label(g) for g, ok in zip(question.expected, found) if not ok]
         if not (doc_ok and section_ok):
-            misses.append((question.q, [h.doc_id for h in hits]))
+            misses.append((question.q, top))
     return EvalResult(n=len(questions), doc_recall=_ratio(doc_hits, len(questions)),
                       section_recall=_ratio(section_hits, section_total), misses=misses,
-                      ranks=ranks, latencies_s=latencies, groups=groups, distinct_docs=distinct, missing=missing)
+                      ranks=ranks, latencies_s=latencies, groups=groups, distinct_docs=distinct, missing=missing,
+                      reach=reach)

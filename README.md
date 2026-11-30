@@ -86,6 +86,12 @@ uv run research-rag eval --questions eval/extra.yaml   # harder draft questions,
 uv run research-rag eval --rerank                           # same, with the experimental reranker
 ```
 
+`--follow B` copies the MCP client's protocol: after the first search it runs up to B searches filtered to
+one document each (`--follow-k`, default 5). The first B − M documents are hit documents. The last M
+(`--follow-other`) come from `other_sources`. Recall and groups are scored on all the hits, while rank, MRR
+and latency come from the first search. `group reach` is the share of groups whose document appears in the
+first search's hits or `other_sources`.
+
 Reranking is experimental and off by default. `RESEARCH_RAG_RERANK=1` turns it on for the MCP server:
 a local cross-encoder (`RESEARCH_RAG_RERANK_MODEL`, default `BAAI/bge-reranker-v2-m3`, 2.2 GB download
 on first use) reorders the top 15 fused hits, reading the first 512 tokens of each. It must be a

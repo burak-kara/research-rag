@@ -89,6 +89,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
+    if args.follow < 0 or args.follow_k < 1 or not 0 <= args.follow_other <= args.follow:
+        print("error: need --follow ≥ 0, --follow-k ≥ 1 and 0 ≤ --follow-other ≤ --follow", file=sys.stderr)
+        return 2
     cfg = load_config()
     path = Path(args.questions)
     path = path if path.is_absolute() else cfg.home / path  # never resolve from the current directory
@@ -104,7 +107,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         reranker = make_reranker({**os.environ, "RESEARCH_RAG_RERANK": "1"}) if args.rerank else make_reranker()
         searcher = Searcher(store, make_embedder(cfg), reranker)
-        result = run_eval(searcher, questions, k=args.k)
+        result = run_eval(searcher, questions, k=args.k, follow=args.follow, follow_other=args.follow_other,
+                          follow_k=args.follow_k)
     except EmbedError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -114,6 +118,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         print(f"error: {searcher.rerank_error}", file=sys.stderr)
         return 1
     print(f"questions: {result.n} (k={args.k}, rerank: {reranker.name if reranker else 'off'})")
+    if args.follow:
+        print(f"follow-up: {args.follow} searches × k={args.follow_k}, {args.follow_other} from other_sources")
     print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
     print(f"section recall: {result.section_recall:.3f} (bar {SECTION_BAR:.2f})")
     print(f"MRR: {result.mrr:.3f}   recall@1: {result.recall_at(1):.3f}   recall@3: {result.recall_at(3):.3f}   "
@@ -123,6 +129,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     if result.groups:
         print(f"multi-source: {len(result.groups)} questions, group recall@{args.k} {result.group_recall:.3f}, "
               f"complete@{args.k} {result.complete:.3f}")
+        if args.follow:
+            print(f"group reach: {result.group_reach:.3f}")
     for q, doc_ids in result.misses:
         print(f"miss: {q}\n  top: {', '.join(doc_ids) or '(no hits)'}")
         if q in result.missing:
@@ -224,6 +232,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--questions", default="eval/questions.yaml",
                         help="questions file; a relative path is read from RESEARCH_RAG_HOME")
     p_eval.add_argument("--rerank", action="store_true", help="rerank with RESEARCH_RAG_RERANK_MODEL (default bge-reranker-v2-m3)")
+    p_eval.add_argument("--follow", type=int, default=0, metavar="B",
+                        help="also score up to B doc_ids follow-up searches per question, as the MCP client runs them")
+    p_eval.add_argument("--follow-other", type=int, default=0, metavar="M",
+                        help="take M of the B follow-up documents from other_sources (M ≤ B)")
+    p_eval.add_argument("--follow-k", type=int, default=5, metavar="K", help="k of each follow-up search")
     p_eval.set_defaults(func=_cmd_eval)
     return parser
 
