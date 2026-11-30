@@ -14,6 +14,7 @@ from research_rag.citation import format_citation
 from research_rag.config import Config, ConfigError, load_config, load_env_file
 from research_rag.embed import Embedder, EmbedError, make_embedder
 from research_rag.manifest import DocType, Manifest
+from research_rag.quote import tool_verify_quote
 from research_rag.rerank import make_reranker
 from research_rag.search import Searcher
 from research_rag.store import Store
@@ -27,6 +28,7 @@ When answering from it:
 - An answer can span several documents: a protocol spec and the base spec it references, specs for two protocols, or reports from different years. Search once without filters, then run one `doc_ids`-filtered search for each candidate document that `list_documents` shows, and say which documents you checked.
 - For a statistic, cite the primary report rather than a paper that quotes it. Give the year the data describes, what was measured (for example downstream volume, fixed or mobile networks), and whether the figure is a forecast. Do not join figures measured in different ways into one trend, and check that a percentage is the share asked for: the share held by a group of companies is not the share held by one category of traffic.
 - Several editions of a spec may appear; name the edition and point out where editions differ.
+- Before quoting a normative sentence (MUST, SHOULD) or a figure, call `verify_quote` with the document and the exact text. If it is not found, do not present it as a quote.
 - Prefer exact identifiers from the question (box names, tags, syntax elements) in the query.
 - When the user asks for a reference or BibTeX, return the entry from `bibtex` verbatim; never compose one.
   Search results carry each document's `bibkey`; the `bibtex` tool also finds works the library has no file for.
@@ -137,6 +139,11 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
     def list_documents(doc_type: str | None = None) -> dict:
         """List the library's documents with their index status, optionally filtered by type."""
         return tool_list_documents(cfg, store, doc_type)
+
+    @server.tool()
+    def verify_quote(doc_id: str, quote: str) -> dict:
+        """Check that a quoted sentence appears in a document's indexed text; returns the chunks that hold it."""
+        return tool_verify_quote(store, doc_id, quote)
 
     return server
 

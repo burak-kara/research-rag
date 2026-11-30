@@ -79,9 +79,15 @@ def test_server_import_does_not_load_docling():
     assert out.stdout.strip() == "False"
 
 
-def test_server_registers_four_tools(cfg, indexed_store, fake_embedder):
+def test_server_registers_five_tools(cfg, indexed_store, fake_embedder):
     srv = build_server(cfg, indexed_store, fake_embedder)
-    assert {t.name for t in asyncio.run(srv.list_tools())} == {"search", "expand", "list_documents", "bibtex"}
+    tools = {t.name for t in asyncio.run(srv.list_tools())}
+    assert tools == {"search", "expand", "list_documents", "bibtex", "verify_quote"}
+
+
+def test_instructions_mention_verify_quote():
+    from research_rag.server import INSTRUCTIONS
+    assert "`verify_quote`" in INSTRUCTIONS
 
 
 def test_search_tool_reports_embedding_config_mismatch(indexed_store, fake_embedder):

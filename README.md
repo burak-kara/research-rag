@@ -138,9 +138,17 @@ claude mcp list   # research-rag should show as connected
 ```
 
 Tools exposed: `search` (hybrid, optional `doc_ids` and `doc_types` filters), `expand` (neighbouring
-chunks of a hit), `list_documents`, and `bibtex` (look up entries by key, DOI or title/author words,
-including works that have no file in the library). Search results carry each hit's `bibkey` and one
-`bibtex` map with those entries.
+chunks of a hit), `list_documents`, `bibtex` (look up entries by key, DOI or title/author words,
+including works that have no file in the library), and `verify_quote`. Search results carry each hit's
+`bibkey` and one `bibtex` map with those entries.
+
+`verify_quote(doc_id, quote)` checks that a quoted sentence appears in a document's indexed text and
+returns the chunks that hold it. The comparison keeps only letters and digits, after NFKC normalisation,
+so line breaks, hyphenation, quotation marks and ligatures do not matter, but a changed word or a changed
+case (`MUST` against `must`) does. A quote can span two chunks. Quotes need at least 20 letters or digits.
+When an Internet-Draft quote is not found, `other_editions` names the other editions of the same draft
+that contain it. The check reads the index, not the source file, so clause and step numbers still come
+from the source file.
 
 ## BibTeX
 

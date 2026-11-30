@@ -234,6 +234,11 @@ class Store:
         row = self._conn.execute(f"SELECT {_CHUNK_COLS} FROM chunks WHERE id = ?", (id,)).fetchone()
         return _chunk(row) if row else None
 
+    def doc_chunks(self, doc_id: str) -> list[ChunkRecord]:
+        """Every chunk of a document, in document order."""
+        rows = self._conn.execute(f"SELECT {_CHUNK_COLS} FROM chunks WHERE doc_id = ? ORDER BY ord", (doc_id,))
+        return [_chunk(r) for r in rows]
+
     def neighbours(self, chunk_id: int, before: int, after: int) -> list[ChunkRecord]:
         rows = self._conn.execute(
             f"SELECT {_CHUNK_COLS} FROM chunks WHERE doc_id = (SELECT doc_id FROM chunks WHERE id = ?) "
