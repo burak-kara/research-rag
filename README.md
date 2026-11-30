@@ -96,6 +96,9 @@ because it failed its gate (G1, 2026-12-01: group recall 0.714 → 0.800, bar +0
 client that could see them. `group reach` is the share of groups whose document appears in the first
 search's hits or `other_sources`.
 
+`--fts-depth N` sets how many chunks the full-text ranker contributes to fusion (default 50, the same as
+the vector ranker). It exists to tune that depth against the eval sets; the MCP server uses the default.
+
 Reranking is experimental and off by default. `RESEARCH_RAG_RERANK=1` turns it on for the MCP server:
 a local cross-encoder (`RESEARCH_RAG_RERANK_MODEL`, default `BAAI/bge-reranker-v2-m3`, 2.2 GB download
 on first use) reorders the top 15 fused hits, reading the first 512 tokens of each. It must be a

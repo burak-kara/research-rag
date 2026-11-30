@@ -377,3 +377,25 @@ def test_cli_eval_follow_flags(cfg, monkeypatch, capsys):
     assert cli.main(["eval"]) == 0
     out = capsys.readouterr().out
     assert "follow-up" not in out and "group reach" not in out
+
+
+def test_cli_eval_fts_depth(cfg, monkeypatch, capsys):
+    from conftest import chunk, doc_rec
+    from research_rag import search
+    from research_rag.store import Store
+
+    store = Store(cfg.index_path)
+    store.replace_document(doc_rec("d"), [(chunk(0, "alpha beta", ["H"], section="1"), FakeEmbedder().embed("x")[0], 5)])
+    store.close()
+    monkeypatch.setattr(cli, "make_embedder", lambda c: FakeEmbedder())
+    depths = []
+    real_init = search.Searcher.__init__
+    monkeypatch.setattr(search.Searcher, "__init__",
+                        lambda self, *a, fts_n=search.FTS_N, **kw: depths.append(fts_n) or real_init(self, *a, fts_n=fts_n, **kw))
+    _write_questions(cfg, "questions:\n  - {q: alpha, doc_id: d, section: '1', source: seed}\n")
+    assert cli.main(["eval", "--fts-depth", "200"]) == 0
+    assert "fts depth: 200" in capsys.readouterr().out
+    assert cli.main(["eval"]) == 0
+    assert "fts depth: 50" in capsys.readouterr().out
+    assert depths == [200, 50]
+    assert cli.main(["eval", "--fts-depth", "0"]) == 2

@@ -17,7 +17,7 @@ from research_rag.indexer import run_index, status_rows
 from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
 from research_rag.meta import run_meta
 from research_rag.rerank import make_reranker
-from research_rag.search import Searcher
+from research_rag.search import FTS_N, Searcher
 from research_rag.store import Store
 
 
@@ -92,6 +92,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     if args.follow < 0 or args.follow_k < 1 or not 0 <= args.follow_other <= args.follow:
         print("error: need --follow ≥ 0, --follow-k ≥ 1 and 0 ≤ --follow-other ≤ --follow", file=sys.stderr)
         return 2
+    if args.fts_depth < 1:
+        print("error: need --fts-depth ≥ 1", file=sys.stderr)
+        return 2
     cfg = load_config()
     path = Path(args.questions)
     path = path if path.is_absolute() else cfg.home / path  # never resolve from the current directory
@@ -106,7 +109,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     store = Store(cfg.index_path)
     try:
         reranker = make_reranker({**os.environ, "RESEARCH_RAG_RERANK": "1"}) if args.rerank else make_reranker()
-        searcher = Searcher(store, make_embedder(cfg), reranker)
+        searcher = Searcher(store, make_embedder(cfg), reranker, fts_n=args.fts_depth)
         result = run_eval(searcher, questions, k=args.k, follow=args.follow, follow_other=args.follow_other,
                           follow_k=args.follow_k)
     except EmbedError as exc:
@@ -118,6 +121,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         print(f"error: {searcher.rerank_error}", file=sys.stderr)
         return 1
     print(f"questions: {result.n} (k={args.k}, rerank: {reranker.name if reranker else 'off'})")
+    print(f"fts depth: {args.fts_depth}")
     if args.follow:
         print(f"follow-up: {args.follow} searches × k={args.follow_k}, {args.follow_other} from other_sources")
     print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
@@ -237,6 +241,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--follow-other", type=int, default=0, metavar="M",
                         help="take M of the B follow-up documents from other_sources (M ≤ B)")
     p_eval.add_argument("--follow-k", type=int, default=5, metavar="K", help="k of each follow-up search")
+    p_eval.add_argument("--fts-depth", type=int, default=FTS_N, metavar="N",
+                        help=f"chunks the full-text ranker contributes to fusion (default {FTS_N})")
     p_eval.set_defaults(func=_cmd_eval)
     return parser
 

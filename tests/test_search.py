@@ -188,6 +188,20 @@ def test_search_still_returns_hits(indexed_store, fake_embedder):
            [h.chunk_id for h in s.search_with_sources(RRF_QUERY, k=3).hits]
 
 
+def test_fts_depth_limits_full_text_ranker(indexed_store, fake_embedder, monkeypatch):
+    calls = []
+    real = indexed_store.fts_search
+    monkeypatch.setattr(indexed_store, "fts_search", lambda m, k, d, t: calls.append(k) or real(m, k, d, t))
+    Searcher(indexed_store, fake_embedder, fts_n=200).search(RRF_QUERY)
+    Searcher(indexed_store, fake_embedder).search(RRF_QUERY)
+    assert calls == [200, 50]
+
+
+def test_max_k_is_independent_of_fts_depth():
+    from research_rag import search
+    assert search.MAX_K == 50 and search.FTS_N == 50 and search.VEC_N == 50 and not hasattr(search, "TOP_N")
+
+
 def test_blank_query_has_no_sources(indexed_store, fake_embedder):
     res = Searcher(indexed_store, fake_embedder).search_with_sources("  ", k=2)
     assert res.hits == [] and res.other_sources == []

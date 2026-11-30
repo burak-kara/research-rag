@@ -11,8 +11,9 @@ from research_rag.rerank import RERANK_N, Reranker, RerankError, rerank_order
 from research_rag.store import Store
 
 RRF_K = 60
-TOP_N = 50
-MAX_K = TOP_N
+VEC_N = 50  # chunks the vector ranker contributes to fusion
+FTS_N = 50  # chunks the full-text ranker contributes to fusion
+MAX_K = 50  # largest k a search returns
 OTHER_SOURCES_N = 10  # documents listed in other_sources
 # Index metadata the query path depends on (the chunker version and doc prefix do not affect it).
 QUERY_META_KEYS = ("model", "model_digest", "dims", "query_prefix")
@@ -71,10 +72,11 @@ class SearchResult:
 class Searcher:
     EMPTY_INDEX_MSG = "Index is empty — run: research-rag index"
 
-    def __init__(self, store: Store, embedder: Embedder, reranker: Reranker | None = None):
+    def __init__(self, store: Store, embedder: Embedder, reranker: Reranker | None = None, fts_n: int = FTS_N):
         self._store = store
         self._embedder = embedder
         self._reranker = reranker
+        self._fts_n = fts_n
         # Set when the reranker failed; reranking then stays off and search returns the fused order.
         self.rerank_error: str | None = None
         # (generation, matrix, ids), swapped in one assignment so readers never see a mix
@@ -130,10 +132,10 @@ class Searcher:
             return SearchResult([], [])
 
         scores = matrix @ qvec
-        order = np.lexsort((ids, -scores))[:TOP_N]  # best first, ties by chunk id
+        order = np.lexsort((ids, -scores))[:VEC_N]  # best first, ties by chunk id
         vector_ids = [int(ids[i]) for i in order]
         match = build_fts_query(query)
-        fts_ids = [cid for cid, _ in self._store.fts_search(match, TOP_N, doc_ids, doc_types)] if match else []
+        fts_ids = [cid for cid, _ in self._store.fts_search(match, self._fts_n, doc_ids, doc_types)] if match else []
 
         fused: dict[int, float] = {}
         for ranking in (fts_ids, vector_ids):
