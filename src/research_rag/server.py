@@ -26,6 +26,7 @@ When answering from it:
 - If the passages do not cover the question, say plainly that the library does not cover it; do not fill the gap from general knowledge without labelling it as such.
 - Use `expand` to read surrounding context instead of guessing what a passage implies.
 - An answer can span several documents: a protocol spec and the base spec it references, specs for two protocols, or reports from different years. Search once without filters, then run one `doc_ids`-filtered search for each candidate document that `list_documents` shows, and say which documents you checked.
+- `other_sources` lists documents that matched below the top k. When the answer may span documents, run a `doc_ids` search on the ones that fit the question before saying the library does not cover a part.
 - For a statistic, cite the primary report rather than a paper that quotes it. Give the year the data describes, what was measured (for example downstream volume, fixed or mobile networks), and whether the figure is a forecast. Do not join figures measured in different ways into one trend, and check that a percentage is the share asked for: the share held by a group of companies is not the share held by one category of traffic.
 - Several editions of a spec may appear; name the edition and point out where editions differ.
 - Before quoting a normative sentence (MUST, SHOULD) or a figure, call `verify_quote` with the document and the exact text. If it is not found, do not present it as a quote.
@@ -50,15 +51,17 @@ def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] |
                 doc_types: list[str] | None = None, cfg: Config | None = None) -> dict:
     valid = get_args(DocType)
     if unknown := [t for t in doc_types or [] if t not in valid]:
-        return {"results": [], "note": f"Unknown doc_types: {', '.join(unknown)} — valid types: {', '.join(valid)}"}
+        return {"results": [], "other_sources": [],
+                "note": f"Unknown doc_types: {', '.join(unknown)} — valid types: {', '.join(valid)}"}
     try:
         if searcher.is_empty():
-            return {"results": [], "note": Searcher.EMPTY_INDEX_MSG}
-        hits = searcher.search(query, k, doc_ids, doc_types)
+            return {"results": [], "other_sources": [], "note": Searcher.EMPTY_INDEX_MSG}
+        res = searcher.search_with_sources(query, k, doc_ids, doc_types)
     except EmbedError as e:
-        return {"results": [], "note": str(e)}
+        return {"results": [], "other_sources": [], "note": str(e)}
     note = f"Reranking is off for this session: {searcher.rerank_error}" if searcher.rerank_error else None
-    out = {"results": [asdict(h) for h in hits], "note": note}
+    out = {"results": [asdict(h) for h in res.hits], "other_sources": [asdict(s) for s in res.other_sources],
+           "note": note}
     return _attach_bibtex(cfg, out) if cfg is not None else out
 
 
@@ -121,7 +124,8 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
     def search(query: str, k: int = 8, doc_ids: list[str] | None = None,
                doc_types: list[str] | None = None) -> dict:
         """Hybrid keyword + semantic search over the library. Returns passages with citations,
-        each hit's `bibkey`, and a `bibtex` map with those entries."""
+        each hit's `bibkey`, a `bibtex` map with those entries, and `other_sources`: documents that
+        matched below the top k (search them with `doc_ids`)."""
         return tool_search(searcher, query, k, doc_ids, doc_types, cfg)
 
     @server.tool()

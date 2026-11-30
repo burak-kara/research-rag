@@ -2,7 +2,7 @@ import asyncio
 import subprocess
 import sys
 
-from conftest import DownEmbedder, doc_rec, middle_chunk_id, put
+from conftest import RRF_QUERY, DownEmbedder, doc_rec, middle_chunk_id, put
 from research_rag.search import Searcher
 from research_rag.server import build_server, tool_bibtex, tool_expand, tool_list_documents, tool_search
 from research_rag.store import Store
@@ -20,7 +20,7 @@ def test_search_tool_reports_ollama_down(indexed_store):
 
 def test_search_tool_empty_index(tmp_path, fake_embedder):
     out = tool_search(Searcher(Store(tmp_path / "e.sqlite"), fake_embedder), "x")
-    assert out == {"results": [], "note": Searcher.EMPTY_INDEX_MSG}
+    assert out == {"results": [], "other_sources": [], "note": Searcher.EMPTY_INDEX_MSG}
 
 
 def test_expand_returns_neighbours_in_order(indexed_store):
@@ -69,7 +69,7 @@ def test_list_documents_shows_unindexed_manifest_entry_as_pending(cfg, indexed_s
 
 def test_search_tool_rejects_unknown_doc_types(indexed_store, fake_embedder):
     out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt", doc_types=["spec-pdf", "rfc"])
-    assert out == {"results": [], "note": "Unknown doc_types: rfc — valid types: paper, spec-pdf, spec-html, ietf-draft"}
+    assert out == {"results": [], "other_sources": [], "note": "Unknown doc_types: rfc — valid types: paper, spec-pdf, spec-html, ietf-draft"}
     assert fake_embedder.inputs == []
 
 
@@ -93,8 +93,8 @@ def test_instructions_mention_verify_quote():
 def test_search_tool_reports_embedding_config_mismatch(indexed_store, fake_embedder):
     indexed_store.set_meta({**fake_embedder.fingerprint(), "dims": "512"})
     out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt")
-    assert out == {"results": [], "note": "Index built with a different embedding config "
-                                          "(dims: 512 ≠ 768) — run: research-rag index"}
+    assert out == {"results": [], "other_sources": [],
+                   "note": "Index built with a different embedding config (dims: 512 ≠ 768) — run: research-rag index"}
 
 
 BIB = b"""@misc{iso14496,
@@ -149,3 +149,14 @@ def test_instructions_cover_multi_source_answers():
     from research_rag.server import INSTRUCTIONS
     assert "filtered search for each candidate document" in INSTRUCTIONS
     assert "primary report" in INSTRUCTIONS
+
+
+def test_search_tool_returns_other_sources(indexed_store, fake_embedder):
+    out = tool_search(Searcher(indexed_store, fake_embedder), RRF_QUERY, k=2)
+    assert {s["doc_id"] for s in out["other_sources"]} == {"iso", "seq", "hls"}
+    assert set(out["other_sources"][0]) == {"doc_id", "cite_as", "best_rank", "chunks"}
+
+
+def test_instructions_mention_other_sources():
+    from research_rag.server import INSTRUCTIONS
+    assert "`other_sources`" in INSTRUCTIONS
