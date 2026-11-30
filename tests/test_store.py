@@ -205,3 +205,9 @@ def test_filter_values_are_not_interpolated(store):
     store.replace_document(doc_rec("p"), [(chunk(0, "x"), unit_vec(0), 1)])
     assert store.all_vectors(["p' OR '1'='1"], None)[0].shape[0] == 0
     assert store.fts_search('"x"', 5, None, ["paper') OR 1=1 --"]) == []
+
+
+def test_chunk_docs_maps_ids_to_documents(indexed_store):
+    ids = [chunk_id_at(indexed_store, "seq", 1), chunk_id_at(indexed_store, "iso", 0)]
+    assert indexed_store.chunk_docs([*ids, 999999]) == {ids[0]: "seq", ids[1]: "iso"}
+    assert indexed_store.chunk_docs([]) == {}

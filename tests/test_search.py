@@ -149,3 +149,45 @@ def test_hit_carries_document_title(indexed_store, fake_embedder):
     indexed_store.replace_document(doc_rec("t", title="A Titled Paper"), [(chunk(0, "zzqtitle"), unit_vec(9), 5)])
     h = Searcher(indexed_store, fake_embedder).search("zzqtitle")[0]
     assert (h.doc_id, h.title) == ("t", "A Titled Paper")
+
+
+# --- other_sources ------------------------------------------------------------------------
+
+def test_other_sources_list_docs_below_top_k(indexed_store, fake_embedder):
+    res = Searcher(indexed_store, fake_embedder).search_with_sources(RRF_QUERY, k=2)
+    assert {h.doc_id for h in res.hits} == {"rrf"}
+    assert {s.doc_id for s in res.other_sources} == {"iso", "seq", "hls"}
+    assert [s.best_rank for s in res.other_sources] == sorted(s.best_rank for s in res.other_sources)
+    assert all(s.best_rank > 2 for s in res.other_sources)
+    seq = next(s for s in res.other_sources if s.doc_id == "seq")
+    assert seq.chunks == 5 and seq.cite_as == "Seq 2024"
+
+
+def test_other_sources_empty_when_filtered_to_one_doc(indexed_store, fake_embedder):
+    res = Searcher(indexed_store, fake_embedder).search_with_sources(RRF_QUERY, k=2, doc_ids=["rrf"])
+    assert res.other_sources == []
+
+
+def test_other_sources_capped(indexed_store, fake_embedder, monkeypatch):
+    monkeypatch.setattr("research_rag.search.OTHER_SOURCES_N", 2)
+    res = Searcher(indexed_store, fake_embedder).search_with_sources(RRF_QUERY, k=2)
+    assert len(res.other_sources) == 2
+
+
+def test_other_sources_exclude_reranked_hits(indexed_store, fake_embedder):
+    from test_rerank import FakeReranker
+    rr = FakeReranker(lambda t: 1.0 if "tfdt" in t else 0.0)  # lifts an iso chunk into the top 2
+    res = Searcher(indexed_store, fake_embedder, rr).search_with_sources(RRF_QUERY, k=2)
+    assert "iso" in {h.doc_id for h in res.hits}
+    assert not {s.doc_id for s in res.other_sources} & {h.doc_id for h in res.hits}
+
+
+def test_search_still_returns_hits(indexed_store, fake_embedder):
+    s = Searcher(indexed_store, fake_embedder)
+    assert [h.chunk_id for h in s.search(RRF_QUERY, k=3)] == \
+           [h.chunk_id for h in s.search_with_sources(RRF_QUERY, k=3).hits]
+
+
+def test_blank_query_has_no_sources(indexed_store, fake_embedder):
+    res = Searcher(indexed_store, fake_embedder).search_with_sources("  ", k=2)
+    assert res.hits == [] and res.other_sources == []

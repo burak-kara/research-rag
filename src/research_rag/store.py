@@ -239,6 +239,14 @@ class Store:
         rows = self._conn.execute(f"SELECT {_CHUNK_COLS} FROM chunks WHERE doc_id = ? ORDER BY ord", (doc_id,))
         return [_chunk(r) for r in rows]
 
+    def chunk_docs(self, chunk_ids: Sequence[int]) -> dict[int, str]:
+        """Document id of each chunk id; unknown ids are left out."""
+        if not chunk_ids:
+            return {}
+        marks = ",".join("?" * len(chunk_ids))
+        rows = self._conn.execute(f"SELECT id, doc_id FROM chunks WHERE id IN ({marks})", list(chunk_ids))
+        return {r[0]: r[1] for r in rows}
+
     def neighbours(self, chunk_id: int, before: int, after: int) -> list[ChunkRecord]:
         rows = self._conn.execute(
             f"SELECT {_CHUNK_COLS} FROM chunks WHERE doc_id = (SELECT doc_id FROM chunks WHERE id = ?) "

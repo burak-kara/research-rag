@@ -13,6 +13,7 @@ from research_rag.store import Store
 RRF_K = 60
 TOP_N = 50
 MAX_K = TOP_N
+OTHER_SOURCES_N = 10  # documents listed in other_sources
 # Index metadata the query path depends on (the chunker version and doc prefix do not affect it).
 QUERY_META_KEYS = ("model", "model_digest", "dims", "query_prefix")
 
@@ -50,6 +51,21 @@ class Hit:
     path: str
     sections: list[str] = field(default_factory=list)
     rerank_score: float | None = None  # cross-encoder score when reranking is on; `score` stays the RRF score
+
+
+@dataclass
+class SourceHint:
+    """A document that matched the query below the returned hits."""
+    doc_id: str
+    cite_as: str
+    best_rank: int  # 1-based position of the document's best chunk in the fused list
+    chunks: int  # how many of its chunks are in the fused list
+
+
+@dataclass
+class SearchResult:
+    hits: list[Hit]
+    other_sources: list[SourceHint]
 
 
 class Searcher:
@@ -96,8 +112,13 @@ class Searcher:
 
     def search(self, query: str, k: int = 8, doc_ids: list[str] | None = None,
                doc_types: list[str] | None = None) -> list[Hit]:
+        return self.search_with_sources(query, k, doc_ids, doc_types).hits
+
+    def search_with_sources(self, query: str, k: int = 8, doc_ids: list[str] | None = None,
+                            doc_types: list[str] | None = None) -> SearchResult:
+        """Top-k hits, plus the documents that matched below them (`other_sources`)."""
         if not query.strip():
-            return []
+            return SearchResult([], [])
         k = max(1, min(k, MAX_K))
         self._check_config()
         qvec, _ = self._embedder.embed(format_query(query))
@@ -106,7 +127,7 @@ class Searcher:
         else:
             matrix, ids = self._store.all_vectors(doc_ids, doc_types)
         if len(ids) == 0:
-            return []
+            return SearchResult([], [])
 
         scores = matrix @ qvec
         order = np.lexsort((ids, -scores))[:TOP_N]  # best first, ties by chunk id
@@ -121,8 +142,28 @@ class Searcher:
         fts_rank = {cid: r for r, cid in enumerate(fts_ids)}
         ranked = sorted(fused, key=lambda c: (-fused[c], fts_rank.get(c, len(fts_ids)), c))
         if self._reranker is None:
-            return self._hits(ranked[:k], fused)
-        return self._rerank(query, self._hits(ranked[:max(k, RERANK_N)], fused), k)
+            hits = self._hits(ranked[:k], fused)
+        else:
+            hits = self._rerank(query, self._hits(ranked[:max(k, RERANK_N)], fused), k)
+        return SearchResult(hits, self._other_sources(ranked, {h.doc_id for h in hits}))
+
+    def _other_sources(self, ranked: list[int], hit_docs: set[str]) -> list[SourceHint]:
+        """Documents with a chunk in the fused list and none in the hits, by their best fused rank."""
+        doc_of = self._store.chunk_docs(ranked)
+        best: dict[str, int] = {}
+        count: dict[str, int] = {}
+        for rank, cid in enumerate(ranked, start=1):
+            d = doc_of.get(cid)
+            if d is None or d in hit_docs:
+                continue
+            best.setdefault(d, rank)
+            count[d] = count.get(d, 0) + 1
+        out = []
+        for d in sorted(best, key=best.get)[:OTHER_SOURCES_N]:
+            doc = self._store.doc(d)
+            if doc is not None:
+                out.append(SourceHint(doc_id=d, cite_as=doc.cite_as, best_rank=best[d], chunks=count[d]))
+        return out
 
     def _rerank(self, query: str, hits: list[Hit], k: int) -> list[Hit]:
         try:
