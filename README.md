@@ -87,10 +87,14 @@ uv run research-rag eval --rerank                           # same, with the exp
 ```
 
 `--follow B` copies the MCP client's protocol: after the first search it runs up to B searches filtered to
-one document each (`--follow-k`, default 5). The first B − M documents are hit documents. The last M
-(`--follow-other`) come from `other_sources`. Recall and groups are scored on all the hits, while rank, MRR
-and latency come from the first search. `group reach` is the share of groups whose document appears in the
-first search's hits or `other_sources`.
+one document each (`--follow-k`, default 5), on the documents of the first search's hits. Recall and groups
+are scored on all the hits, while rank, MRR and latency come from the first search.
+
+`--follow-other M` takes the last M of those B documents from `other_sources` instead: the documents that
+matched below the top k (`Searcher.search_with_sources`). The MCP server does not return `other_sources`,
+because it failed its gate (G1, 2026-12-01: group recall 0.714 → 0.800, bar +0.10). The flag measures a
+client that could see them. `group reach` is the share of groups whose document appears in the first
+search's hits or `other_sources`.
 
 Reranking is experimental and off by default. `RESEARCH_RAG_RERANK=1` turns it on for the MCP server:
 a local cross-encoder (`RESEARCH_RAG_RERANK_MODEL`, default `BAAI/bge-reranker-v2-m3`, 2.2 GB download
