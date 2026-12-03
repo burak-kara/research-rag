@@ -63,6 +63,13 @@ After `scan`, open `library/manifest.json` and set `title`, `cite_as` and `editi
 Citations use `cite_as`, so it should name the edition (for example `ISO/IEC 23000-19:2024`,
 `draft-ietf-moq-transport-23`, `Kara et al. 2026`).
 
+When you add a newer edition of a document, set `superseded_by` on each older entry to the new entry's
+id (for example `"superseded_by": "draft-ietf-moq-transport-23"` on `draft-ietf-moq-transport-22`).
+Older editions stay indexed, but search hides them once the newer one is indexed. A search reaches them
+when `doc_ids` names them, or with `all_editions`. `research-rag scan` and `research-rag status` print an `edition:`
+line for a `superseded_by` that names a missing or unindexed document, and for a draft with more than
+one edition that has no `superseded_by`.
+
 Index new and changed documents (`--full` re-indexes everything, `--only ID` indexes one document).
 A failing document is recorded with its error and never aborts the run; exit code 3 lists failures:
 
@@ -150,8 +157,9 @@ claude mcp add --scope user research-rag -e RESEARCH_RAG_HOME=/path/to/research-
 claude mcp list   # research-rag should show as connected
 ```
 
-Tools exposed: `search` (hybrid, optional `doc_ids` and `doc_types` filters), `expand` (neighbouring
-chunks of a hit), `list_documents`, `bibtex` (look up entries by key, DOI or title/author words,
+Tools exposed: `search` (hybrid, optional `doc_ids` and `doc_types` filters; superseded editions are
+hidden unless `doc_ids` names them or `all_editions` is true), `expand` (neighbouring chunks of a hit),
+`list_documents` (with each document's `superseded_by`), `bibtex` (look up entries by key, DOI or title/author words,
 including works that have no file in the library), and `verify_quote`. Search results carry each hit's
 `bibkey` and one `bibtex` map with those entries.
 
@@ -199,18 +207,21 @@ is omitted when there is neither. Pages use the printed page label when the PDF 
 ```
 
 When the answer is in several places, give `expected` instead of `doc_id` and `section`. It is a list of
-groups: every group is required, and any one place in a group satisfies it (for example, any edition of a draft):
+groups: every group is required, and any one place in a group satisfies it:
 
 ```yaml
 - q: "How does content steering work in HLS and DASH?"
   expected:
     - [{doc_id: draft-pantos-hls-rfc8216bis-22, section: "7"}]
-    - [{doc_id: draft-pantos-content-steering-05}, {doc_id: draft-pantos-content-steering-03}]
+    - [{doc_id: draft-pantos-content-steering-05}]
     - [{doc_id: dash-content-steering, section: "5"}]
   source: user
 ```
 
 `doc_id` plus `section` is shorthand for one group with one place.
+
+`research-rag eval` hides superseded editions, as the MCP search does. A question that names a version sets
+`all_editions: true`, and `research-rag eval --all-editions` runs every question with all editions.
 
 Verify the expected location by reading the stored chunk before adding a question. Pass bars:
 doc recall >= 0.95, section recall >= 0.80. Add your own questions with `source: user`; do not tune

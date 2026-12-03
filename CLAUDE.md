@@ -27,7 +27,7 @@
 - BibTeX: `library/references.bib` is primary; other `.bib` files under `library/` only add new works; `research-rag meta --apply` inserts new network entries into `references.bib` in key order. A manifest `bibkey` links a document to its entry. Only public identifiers go to Crossref/arXiv/datatracker unless `--title-search`; never title-search `own-work/`.
 - `research-rag fetch` takes only legal open-access copies (arXiv, IETF, RFC Editor, OpenAlex `is_oa`); it never bypasses a paywall or a site that refuses scripts.
 - Supported formats: `.pdf`, `.html`/`.htm`, and `.txt` (treated as a plain-text Internet-Draft). Anything else is unsupported.
-- Every edition is indexed equally. Citations use the manifest's `cite_as`, which includes the edition.
+- Every edition is indexed. Search hides an entry whose `superseded_by` names an indexed document, unless `doc_ids` names it or `all_editions` is set. Citations use the manifest's `cite_as`, which includes the edition.
 - A document that fails is recorded with `status='failed'` and an error string. It never aborts a run or disappears silently.
 - Search returns at most `k=8` by default. RRF constant 60; each ranker contributes its top 50. A per-source cap (at most 2 hits per document in the top k) failed its gate (seed MRR 0.794 → 0.750, doc recall 1.000 → 0.867) and was dropped.
 - Reranking is experimental and opt-in (`RESEARCH_RAG_RERANK=1`, `research-rag eval --rerank`): a sequence-classification cross-encoder reorders the top 15 fused hits at 512 tokens. It failed its gate (held-out MRR 0.794 → 0.724), so it stays off by default. With it off, torch is never imported.
