@@ -11,7 +11,6 @@ from typing import Literal
 import numpy as np
 
 from research_rag.chunking import Chunk
-from research_rag.manifest import Entry
 
 DIMS = 768
 _GENERATION = "generation"
@@ -102,6 +101,19 @@ def _filters(doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None,
     return "".join(f" AND {c}" for c in clauses), params
 
 
+def indexed_ids_readonly(path: Path) -> set[str]:
+    """Ids of indexed documents, read without creating, migrating or writing the index."""
+    if not path.exists():
+        return set()
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {r[0] for r in conn.execute("SELECT id FROM documents WHERE status = 'indexed'")}
+    except sqlite3.OperationalError:  # not a research-rag index yet
+        return set()
+    finally:
+        conn.close()
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +165,9 @@ class Store:
     def docs(self) -> list[DocRecord]:
         return [_doc(r) for r in self._conn.execute(f"SELECT {_DOC_COLS} FROM documents ORDER BY id")]
 
+    def indexed_ids(self) -> set[str]:
+        return {r[0] for r in self._conn.execute("SELECT id FROM documents WHERE status = 'indexed'")}
+
     def doc(self, id: str) -> DocRecord | None:
         row = self._conn.execute(f"SELECT {_DOC_COLS} FROM documents WHERE id = ?", (id,)).fetchone()
         return _doc(row) if row else None
@@ -191,14 +206,9 @@ class Store:
                           (cur.lastrowid, ch.text, heading))
             self._bump(c)
 
-    def mark_failed(self, entry: Entry, path: str, error: str) -> None:
-        rec = DocRecord(id=entry.id, sha256=entry.sha256, cite_as=entry.cite_as, title=entry.title,
-                        edition=entry.edition, type=entry.type, path=path, origin=entry.origin,
-                        status="failed", error=error, chunker_version="", scanned=False, n_chunks=0)
-        with self._tx() as c:
-            self._drop_chunks(c, entry.id)
-            self._upsert_doc(c, rec)
-            self._bump(c)
+    def mark_failed(self, rec: DocRecord) -> None:
+        """Record a document that failed to index; its old chunks are dropped."""
+        self.replace_document(rec, [])
 
     def delete_document(self, id: str) -> None:
         with self._tx() as c:

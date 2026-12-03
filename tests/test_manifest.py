@@ -241,3 +241,21 @@ def test_cli_scan_and_status_print_edition_warnings(cfg, capsys):
     assert "draft-x: 2 current editions" in capsys.readouterr().out
     assert cli.main(["status"]) == 0
     assert "draft-x: 2 current editions" in capsys.readouterr().out
+
+
+def test_superseded_ids_ignores_self_links_and_cycles():
+    entries = [_e("s", "s"), _e("c1", "c2"), _e("c2", "c1"), _e("a", "b"), _e("b")]
+    assert superseded_ids(entries, {"s", "c1", "c2", "a", "b"}) == frozenset({"a"})
+
+
+def test_cli_scan_reads_index_without_opening_a_store(cfg, monkeypatch, capsys):
+    from conftest import doc_rec
+    from research_rag.store import Store
+    s = Store(cfg.index_path)
+    s.replace_document(doc_rec("draft-x-02"), [])
+    s.close()
+    Manifest(cfg, [_e("draft-x-01", "draft-x-02"), _e("draft-x-02"), _e("draft-y-01", "nope")]).save()
+    monkeypatch.setattr(cli, "Store", lambda *a, **kw: pytest.fail("scan must not open a read-write Store"))
+    assert cli.main(["scan", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "edition: draft-x" not in out and "edition: draft-y-01: superseded_by nope" in out

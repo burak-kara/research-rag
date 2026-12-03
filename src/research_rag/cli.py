@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 from typing import get_args
@@ -9,24 +8,19 @@ from typing import get_args
 import httpx
 import yaml
 
-from research_rag.config import ConfigError, load_config, load_env_file
+from research_rag.config import Config, ConfigError, load_config, load_env_file
 from research_rag.embed import EmbedError, make_embedder
-from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
+from research_rag.evaluate import DOC_BAR, SECTION_BAR, EvalResult, load_questions, run_eval
 from research_rag.fetch import run_fetch
 from research_rag.indexer import run_index, status_rows
-from research_rag.manifest import (DocType, Manifest, OutsideLibrary, UnsupportedType, add, edition_warnings, scan,
-                           superseded_ids)
+from research_rag.manifest import DocType, Manifest, OutsideLibrary, UnsupportedType, add, edition_warnings, scan
 from research_rag.meta import run_meta
-from research_rag.rerank import make_reranker
-from research_rag.search import FTS_N, Searcher
-from research_rag.store import Store
+from research_rag.rerank import Reranker, make_reranker
+from research_rag.search import FTS_N, Searcher, hidden_editions
+from research_rag.store import Store, indexed_ids_readonly
 
 
-def _indexed_ids(store: Store) -> set[str]:
-    return {d.id for d in store.docs() if d.status == "indexed"}
-
-
-def _print_edition_warnings(cfg, indexed: set[str]) -> None:
+def _print_edition_warnings(cfg: Config, indexed: set[str]) -> None:
     for line in edition_warnings(Manifest.load(cfg).entries, indexed):
         print(f"edition: {line}")
 
@@ -45,14 +39,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"duplicate: {len(report.duplicates)} (not registered; the file is left in place)")
     for p, same in report.duplicates:
         print(f"  {p} (same bytes as {same})")
-    indexed: set[str] = set()
-    if cfg.index_path.exists():
-        store = Store(cfg.index_path)
-        try:
-            indexed = _indexed_ids(store)
-        finally:
-            store.close()
-    _print_edition_warnings(cfg, indexed)
+    _print_edition_warnings(cfg, indexed_ids_readonly(cfg.index_path))
     return 0
 
 
@@ -99,7 +86,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     try:
         rows = status_rows(cfg, store)
         last = store.last_indexed_at()
-        indexed = _indexed_ids(store)
+        indexed = store.indexed_ids()
     finally:
         store.close()
     _print_edition_warnings(cfg, indexed)
@@ -129,9 +116,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return 0
     store = Store(cfg.index_path)
     try:
-        reranker = make_reranker({**os.environ, "RESEARCH_RAG_RERANK": "1"}) if args.rerank else make_reranker()
+        reranker = make_reranker(force=args.rerank)
         searcher = Searcher(store, make_embedder(cfg), reranker, fts_n=args.fts_depth)
-        hidden = frozenset() if args.all_editions else superseded_ids(Manifest.load(cfg).entries, _indexed_ids(store))
+        hidden = frozenset() if args.all_editions else hidden_editions(cfg, store)
         result = run_eval(searcher, questions, k=args.k, follow=args.follow, follow_other=args.follow_other,
                           follow_k=args.follow_k, hidden=hidden)
     except EmbedError as exc:
@@ -142,6 +129,12 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     if searcher.rerank_error:
         print(f"error: {searcher.rerank_error}", file=sys.stderr)
         return 1
+    _print_eval(args, result, reranker, hidden)
+    return 0 if result.passed else 4
+
+
+def _print_eval(args: argparse.Namespace, result: EvalResult, reranker: Reranker | None,
+                hidden: frozenset[str]) -> None:
     print(f"questions: {result.n} (k={args.k}, rerank: {reranker.name if reranker else 'off'})")
     print(f"fts depth: {args.fts_depth}")
     print("editions: all" if args.all_editions else f"editions: latest ({len(hidden)} hidden)")
@@ -162,7 +155,6 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         print(f"miss: {q}\n  top: {', '.join(doc_ids) or '(no hits)'}")
         if q in result.missing:
             print(f"  missing: {'; '.join(result.missing[q])}")
-    return 0 if result.passed else 4
 
 
 def _cmd_meta(args: argparse.Namespace) -> int:

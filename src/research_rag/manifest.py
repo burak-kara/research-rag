@@ -61,8 +61,13 @@ def edition_family(doc_id: str) -> str | None:
 
 
 def superseded_ids(entries: list[Entry], indexed: set[str]) -> frozenset[str]:
-    """Ids that default search hides: entries whose `superseded_by` names an indexed document."""
-    return frozenset(e.id for e in entries if e.superseded_by is not None and e.superseded_by in indexed)
+    """Ids that default search hides: entries whose `superseded_by` names an indexed document.
+
+    A self-link or a cycle hides nothing, so a typo leaves documents visible (`edition_warnings` reports it).
+    """
+    by_id = {e.id: e for e in entries}
+    return frozenset(e.id for e in entries if e.superseded_by is not None and e.superseded_by in indexed
+                     and e.superseded_by != e.id and not _in_cycle(e.id, by_id))
 
 
 def edition_warnings(entries: list[Entry], indexed: set[str]) -> list[str]:
@@ -114,22 +119,23 @@ class Manifest:
         self.cfg = cfg
         self.entries = entries
 
-    @property
-    def _file(self) -> Path:
-        return self.cfg.library_dir / "manifest.json"
+    @staticmethod
+    def _file(cfg: Config) -> Path:
+        return cfg.library_dir / "manifest.json"
 
     @classmethod
     def load(cls, cfg: Config) -> Manifest:
-        f = cfg.library_dir / "manifest.json"
+        f = cls._file(cfg)
         if not f.exists():
             return cls(cfg, [])
         data = json.loads(f.read_text(encoding="utf-8"))
         return cls(cfg, [Entry(**e) for e in data["entries"]])
 
     def save(self) -> None:
-        self._file.parent.mkdir(parents=True, exist_ok=True)
+        f = self._file(self.cfg)
+        f.parent.mkdir(parents=True, exist_ok=True)
         payload = {"entries": [_entry_dict(e) for e in self.entries]}
-        self._file.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        f.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def by_id(self, id: str) -> Entry | None:
         return next((e for e in self.entries if e.id == id), None)
@@ -179,14 +185,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _default_cite_as(title: str, edition: str | None) -> str:
+def default_cite_as(title: str, edition: str | None) -> str:
     return f"{title} ({edition})" if edition else title
 
 
 def _new_entry(m: Manifest, rel: str, sha: str, type: DocType, title: str | None,
                edition: str | None, cite_as: str | None, origin: str | None) -> Entry:
     title = title or PurePosixPath(rel).stem
-    cite_as = cite_as or _default_cite_as(title, edition)
+    cite_as = cite_as or default_cite_as(title, edition)
     return Entry(id=m.unique_id(_slug(cite_as) or "doc"), path=rel, sha256=sha, title=title,
                  cite_as=cite_as, type=type, edition=edition, origin=origin,
                  added=date.today().isoformat())
