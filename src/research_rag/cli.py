@@ -14,15 +14,25 @@ from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.fetch import run_fetch
 from research_rag.indexer import run_index, status_rows
-from research_rag.manifest import DocType, OutsideLibrary, UnsupportedType, add, scan
+from research_rag.manifest import DocType, Manifest, OutsideLibrary, UnsupportedType, add, edition_warnings, scan
 from research_rag.meta import run_meta
 from research_rag.rerank import make_reranker
 from research_rag.search import FTS_N, Searcher
 from research_rag.store import Store
 
 
+def _indexed_ids(store: Store) -> set[str]:
+    return {d.id for d in store.docs() if d.status == "indexed"}
+
+
+def _print_edition_warnings(cfg, indexed: set[str]) -> None:
+    for line in edition_warnings(Manifest.load(cfg).entries, indexed):
+        print(f"edition: {line}")
+
+
 def _cmd_scan(args: argparse.Namespace) -> int:
-    report = scan(load_config(), dry_run=args.dry_run)
+    cfg = load_config()
+    report = scan(cfg, dry_run=args.dry_run)
     for e in report.added:
         print(f"added {e.id} ({e.type}) {e.path}")
     print(f"unsupported: {len(report.unsupported)}")
@@ -34,6 +44,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"duplicate: {len(report.duplicates)} (not registered; the file is left in place)")
     for p, same in report.duplicates:
         print(f"  {p} (same bytes as {same})")
+    indexed: set[str] = set()
+    if cfg.index_path.exists():
+        store = Store(cfg.index_path)
+        try:
+            indexed = _indexed_ids(store)
+        finally:
+            store.close()
+    _print_edition_warnings(cfg, indexed)
     return 0
 
 
@@ -80,8 +98,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
     try:
         rows = status_rows(cfg, store)
         last = store.last_indexed_at()
+        indexed = _indexed_ids(store)
     finally:
         store.close()
+    _print_edition_warnings(cfg, indexed)
     for id, type_, status, n_chunks, indexed_at, note in rows:
         print(f"{id}\t{type_}\t{status}\t{n_chunks}\t{indexed_at}\t{note}".rstrip("\t"))
     print(f"last indexed: {last or 'never'}")

@@ -4,13 +4,13 @@ import re
 import unicodedata
 
 from research_rag.citation import format_citation
+from research_rag.manifest import edition_family
 from research_rag.store import ChunkRecord, Store
 
 MIN_QUOTE_CHARS = 20  # letters and digits in the quote's key
 NOTE = "Checked against the indexed text, not the source file; take clause and step numbers from the source file."
 
 _KEEP = re.compile(r"[^\W_]")
-_EDITION = re.compile(r"draft-(.+)-\d{2}")
 
 
 def quote_key(text: str) -> str:
@@ -19,12 +19,6 @@ def quote_key(text: str) -> str:
     Case is kept, because RFC 2119 keywords are upper case.
     """
     return "".join(_KEEP.findall(unicodedata.normalize("NFKC", text)))
-
-
-def edition_family(doc_id: str) -> str | None:
-    """The draft name without its edition number, or None for a document that is not an Internet-Draft."""
-    m = _EDITION.fullmatch(doc_id)
-    return m.group(1) if m else None
 
 
 def _texts(chunks: list[ChunkRecord]) -> list[str]:

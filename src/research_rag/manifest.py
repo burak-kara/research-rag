@@ -46,9 +46,62 @@ class Entry:
     authors: list[str] | None = None
     year: str | None = None
     bibkey: str | None = None
+    # Hand-set id of the edition that replaces this one. Search hides this entry once that document is indexed.
+    superseded_by: str | None = None
 
 
-OPTIONAL_FIELDS = ("doi", "authors", "year", "bibkey")
+OPTIONAL_FIELDS = ("doi", "authors", "year", "bibkey", "superseded_by")
+_EDITION = re.compile(r"draft-(.+)-\d{2}")
+
+
+def edition_family(doc_id: str) -> str | None:
+    """The draft name without its edition number, or None for a document that is not an Internet-Draft."""
+    m = _EDITION.fullmatch(doc_id)
+    return m.group(1) if m else None
+
+
+def superseded_ids(entries: list[Entry], indexed: set[str]) -> frozenset[str]:
+    """Ids that default search hides: entries whose `superseded_by` names an indexed document."""
+    return frozenset(e.id for e in entries if e.superseded_by is not None and e.superseded_by in indexed)
+
+
+def edition_warnings(entries: list[Entry], indexed: set[str]) -> list[str]:
+    """One line per broken `superseded_by` link, and per draft family with more than one current edition."""
+    by_id = {e.id: e for e in entries}
+    lines = []
+    for e in entries:
+        target = e.superseded_by
+        if target is None:
+            continue
+        if target == e.id:
+            lines.append(f"{e.id}: superseded_by names itself")
+        elif target not in by_id:
+            lines.append(f"{e.id}: superseded_by {target}, which is not in the manifest")
+        elif _in_cycle(e.id, by_id):
+            lines.append(f"{e.id}: superseded_by forms a cycle")
+        elif target not in indexed:
+            lines.append(f"{e.id}: superseded_by {target}, which is not indexed; {e.id} stays visible")
+    families: dict[str, list[str]] = {}
+    for e in entries:
+        if e.superseded_by is None and (fam := edition_family(e.id)) is not None:
+            families.setdefault(fam, []).append(e.id)
+    for fam, ids in families.items():
+        if len(ids) > 1:
+            lines.append(f"draft-{fam}: {len(ids)} current editions ({', '.join(sorted(ids))}); "
+                         "set superseded_by on the older ones")
+    return lines
+
+
+def _in_cycle(start: str, by_id: dict[str, Entry]) -> bool:
+    seen, cur = set(), start
+    while (e := by_id.get(cur)) is not None and e.superseded_by is not None:
+        if e.superseded_by == start:
+            return True
+        if cur in seen:
+            return False
+        seen.add(cur)
+        cur = e.superseded_by
+    return False
 
 
 def _entry_dict(e: Entry) -> dict:

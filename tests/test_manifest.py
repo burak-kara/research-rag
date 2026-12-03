@@ -5,7 +5,7 @@ import pytest
 
 from conftest import put
 from research_rag import cli
-from research_rag.manifest import Manifest, UnsupportedType, add, scan
+from research_rag.manifest import Entry, Manifest, UnsupportedType, add, edition_warnings, scan, superseded_ids
 
 
 def test_add_pdf_copies_and_registers(cfg, tmp_path):
@@ -183,3 +183,61 @@ def test_metadata_fields_are_optional_and_round_trip(cfg):
     m.save()
     again = Manifest.load(cfg).entries[0]
     assert (again.doi, again.authors, again.year, again.bibkey) == ("10.1000/x", ["Kara, Burak"], "2024", "kara2024")
+
+
+def _e(id: str, superseded_by: str | None = None) -> Entry:
+    return Entry(id=id, path=f"x/{id}.txt", sha256=id, title=id, cite_as=id, type="ietf-draft", edition=None,
+                 origin=None, added="2026-12-03", superseded_by=superseded_by)
+
+
+def test_superseded_by_round_trips(cfg):
+    import json
+    m = Manifest(cfg, [_e("draft-x-01", "draft-x-02"), _e("draft-x-02")])
+    m.save()
+    raw = json.loads((cfg.library_dir / "manifest.json").read_text())["entries"]
+    assert raw[0]["superseded_by"] == "draft-x-02" and "superseded_by" not in raw[1]
+    assert Manifest.load(cfg).entries == m.entries
+
+
+def test_superseded_by_survives_scan(cfg):
+    put(cfg, "papers/a.pdf", b"%PDF a")
+    scan(cfg)
+    m = Manifest.load(cfg)
+    m.entries[0].superseded_by = "elsewhere"
+    m.save()
+    put(cfg, "papers/b.pdf", b"%PDF b")
+    assert len(scan(cfg).added) == 1
+    assert Manifest.load(cfg).by_id("a").superseded_by == "elsewhere"
+
+
+def test_superseded_ids_requires_indexed_successor():
+    entries = [_e("a", "b"), _e("b")]
+    assert superseded_ids(entries, {"a", "b"}) == frozenset({"a"})
+    assert superseded_ids(entries, {"a"}) == frozenset()
+
+
+def test_edition_warnings_bad_links():
+    lines = edition_warnings([_e("a", "nope"), _e("s", "s"), _e("c1", "c2"), _e("c2", "c1")], {"a", "s", "c1", "c2"})
+    assert len(lines) == 4
+    assert any("a" in ln and "nope" in ln for ln in lines)
+    assert any(ln.startswith("s:") for ln in lines)
+    assert sum("cycle" in ln for ln in lines) == 2
+
+
+def test_edition_warnings_target_not_indexed():
+    lines = edition_warnings([_e("a", "b"), _e("b")], {"a"})
+    assert lines == ["a: superseded_by b, which is not indexed; a stays visible"]
+
+
+def test_edition_warnings_unlinked_draft_family():
+    lines = edition_warnings([_e("draft-x-01"), _e("draft-x-02"), _e("draft-y-01")], set())
+    assert lines == ["draft-x: 2 current editions (draft-x-01, draft-x-02); set superseded_by on the older ones"]
+    assert edition_warnings([_e("draft-x-01", "draft-x-02"), _e("draft-x-02")], {"draft-x-02"}) == []
+
+
+def test_cli_scan_and_status_print_edition_warnings(cfg, capsys):
+    Manifest(cfg, [_e("draft-x-01"), _e("draft-x-02")]).save()
+    assert cli.main(["scan"]) == 0
+    assert "draft-x: 2 current editions" in capsys.readouterr().out
+    assert cli.main(["status"]) == 0
+    assert "draft-x: 2 current editions" in capsys.readouterr().out
