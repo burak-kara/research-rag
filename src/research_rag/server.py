@@ -13,10 +13,11 @@ from research_rag.bib import load_bib
 from research_rag.citation import format_citation
 from research_rag.config import Config, ConfigError, load_config, load_env_file
 from research_rag.embed import Embedder, EmbedError, make_embedder
+from research_rag.indexer import DocStatus, doc_statuses
 from research_rag.manifest import DocType, Manifest
 from research_rag.quote import tool_verify_quote
 from research_rag.rerank import make_reranker
-from research_rag.search import Searcher
+from research_rag.search import Searcher, hidden_editions
 from research_rag.store import Store
 
 INSTRUCTIONS = """\
@@ -27,7 +28,7 @@ When answering from it:
 - Use `expand` to read surrounding context instead of guessing what a passage implies.
 - An answer can span several documents: a protocol spec and the base spec it references, specs for two protocols, or reports from different years. Search once without filters, then run one `doc_ids`-filtered search for each candidate document that `list_documents` shows, and say which documents you checked.
 - For a statistic, cite the primary report rather than a paper that quotes it. Give the year the data describes, what was measured (for example downstream volume, fixed or mobile networks), and whether the figure is a forecast. Do not join figures measured in different ways into one trend, and check that a percentage is the share asked for: the share held by a group of companies is not the share held by one category of traffic.
-- Several editions of a spec may appear; name the edition and point out where editions differ.
+- Search returns only the latest edition of each spec. When the user names a version, search it with `doc_ids` (`list_documents` shows each document's `superseded_by`). Set `all_editions` only when the user asks how a spec changed between versions; then name the edition of every passage.
 - Before quoting a normative sentence (MUST, SHOULD) or a figure, call `verify_quote` with the document and the exact text. If it is not found, do not present it as a quote.
 - Prefer exact identifiers from the question (box names, tags, syntax elements) in the query.
 - When the user asks for a reference or BibTeX, return the entry from `bibtex` verbatim; never compose one.
@@ -47,14 +48,15 @@ def _attach_bibtex(cfg: Config, out: dict) -> dict:
 
 
 def tool_search(searcher: Searcher, query: str, k: int = 8, doc_ids: list[str] | None = None,
-                doc_types: list[str] | None = None, cfg: Config | None = None) -> dict:
+                doc_types: list[str] | None = None, cfg: Config | None = None, all_editions: bool = False) -> dict:
     valid = get_args(DocType)
     if unknown := [t for t in doc_types or [] if t not in valid]:
         return {"results": [], "note": f"Unknown doc_types: {', '.join(unknown)} — valid types: {', '.join(valid)}"}
     try:
         if searcher.is_empty():
             return {"results": [], "note": Searcher.EMPTY_INDEX_MSG}
-        hits = searcher.search(query, k, doc_ids, doc_types)
+        hidden = frozenset() if all_editions else hidden_editions(cfg, searcher.store)
+        hits = searcher.search(query, k, doc_ids, doc_types, exclude_ids=hidden)
     except EmbedError as e:
         return {"results": [], "note": str(e)}
     note = f"Reranking is off for this session: {searcher.rerank_error}" if searcher.rerank_error else None
@@ -94,22 +96,16 @@ def tool_expand(store: Store, chunk_id: int, before: int = 1, after: int = 1) ->
                        for c in store.neighbours(chunk_id, max(before, 0), max(after, 0))]}
 
 
+def _document(s: DocStatus) -> dict:
+    e = s.entry
+    return {"id": e.id, "cite_as": e.cite_as, "type": e.type, "edition": e.edition, "doi": e.doi, "year": e.year,
+            "bibkey": e.bibkey, "superseded_by": e.superseded_by,
+            "status": s.status, "n_chunks": s.n_chunks, "indexed_at": s.indexed_at, "note": s.note}
+
+
 def tool_list_documents(cfg: Config, store: Store, doc_type: str | None = None) -> dict:
     """The manifest's documents with their index status; entries not yet indexed are "pending"."""
-    docs = []
-    for e in Manifest.load(cfg).entries:
-        if doc_type is not None and e.type != doc_type:
-            continue
-        rec = store.doc(e.id)
-        if rec is None:
-            status, n_chunks, indexed_at, note = "pending", 0, None, "not indexed"
-        else:
-            status, n_chunks, indexed_at = rec.status, rec.n_chunks, rec.indexed_at
-            note = rec.error if rec.status == "failed" else "scanned (OCR)" if rec.scanned else None
-        docs.append({"id": e.id, "cite_as": e.cite_as, "type": e.type, "edition": e.edition,
-                     "doi": e.doi, "year": e.year, "bibkey": e.bibkey,
-                     "status": status, "n_chunks": n_chunks, "indexed_at": indexed_at, "note": note})
-    return {"documents": docs}
+    return {"documents": [_document(s) for s in doc_statuses(cfg, store, doc_type)]}
 
 
 def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | None = None) -> MCPServer:
@@ -119,10 +115,11 @@ def build_server(cfg: Config, store: Store | None = None, embedder: Embedder | N
 
     @server.tool()
     def search(query: str, k: int = 8, doc_ids: list[str] | None = None,
-               doc_types: list[str] | None = None) -> dict:
+               doc_types: list[str] | None = None, all_editions: bool = False) -> dict:
         """Hybrid keyword + semantic search over the library. Returns passages with citations,
-        each hit's `bibkey`, and a `bibtex` map with those entries."""
-        return tool_search(searcher, query, k, doc_ids, doc_types, cfg)
+        each hit's `bibkey`, and a `bibtex` map with those entries. Older editions are hidden unless
+        `doc_ids` names them or `all_editions` is true."""
+        return tool_search(searcher, query, k, doc_ids, doc_types, cfg, all_editions)
 
     @server.tool()
     def bibtex(keys: list[str] | None = None, doi: str | None = None, query: str | None = None, k: int = 5) -> dict:

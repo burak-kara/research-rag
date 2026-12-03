@@ -51,7 +51,7 @@ def test_list_documents_shows_indexed_and_failed(cfg, indexed_store):
     assert docs["scan"]["note"] == "scanned (OCR)"
     assert docs["iso"]["note"] is None and docs["iso"]["cite_as"] == "ISO/IEC 14496-12:2022"
     assert docs["iso"]["indexed_at"] == indexed_store.doc("iso").indexed_at is not None
-    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "doi", "year", "bibkey",
+    assert set(docs["iso"]) == {"id", "cite_as", "type", "edition", "doi", "year", "bibkey", "superseded_by",
                                 "status", "n_chunks", "indexed_at", "note"}
     assert "seq" not in docs  # in the store but not the manifest: removed on the next index
     only = tool_list_documents(cfg, indexed_store, "spec-html")["documents"]
@@ -62,7 +62,7 @@ def test_list_documents_shows_unindexed_manifest_entry_as_pending(cfg, indexed_s
     _write_manifest(cfg, [("iso", "spec-pdf", "ISO/IEC 14496-12:2022"), ("new-paper", "paper", "New Paper 2026")])
     docs = {d["id"]: d for d in tool_list_documents(cfg, indexed_store)["documents"]}
     assert docs["new-paper"] == {"id": "new-paper", "cite_as": "New Paper 2026", "type": "paper", "edition": None,
-                                 "doi": None, "year": None, "bibkey": None, "status": "pending", "n_chunks": 0, "indexed_at": None,
+                                 "doi": None, "year": None, "bibkey": None, "superseded_by": None, "status": "pending", "n_chunks": 0, "indexed_at": None,
                                  "note": "not indexed"}
     assert docs["iso"]["status"] == "indexed"
 
@@ -149,3 +149,64 @@ def test_instructions_cover_multi_source_answers():
     from research_rag.server import INSTRUCTIONS
     assert "filtered search for each candidate document" in INSTRUCTIONS
     assert "primary report" in INSTRUCTIONS
+
+
+def _supersede(cfg, links):
+    """Manifest with iso, hls and seq; `links` maps an id to its superseded_by."""
+    import json
+    _write_manifest(cfg, [("iso", "spec-pdf", "ISO/IEC 14496-12:2022"), ("hls", "spec-html", "RFC 8216bis-15"),
+                          ("seq", "paper", "Seq 2024")])
+    f = cfg.library_dir / "manifest.json"
+    data = json.loads(f.read_text())
+    for row in data["entries"]:
+        if row["id"] in links:
+            row["superseded_by"] = links[row["id"]]
+    f.write_text(json.dumps(data))
+
+
+def test_search_hides_superseded(cfg, indexed_store, fake_embedder):
+    _supersede(cfg, {"iso": "hls"})
+    out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt", cfg=cfg)
+    assert out["results"] and "iso" not in {r["doc_id"] for r in out["results"]}
+
+
+def test_search_all_editions_returns_old(cfg, indexed_store, fake_embedder):
+    _supersede(cfg, {"iso": "hls"})
+    out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt", cfg=cfg, all_editions=True)
+    assert out["results"][0]["doc_id"] == "iso"
+
+
+def test_search_doc_ids_reaches_old(cfg, indexed_store, fake_embedder):
+    _supersede(cfg, {"iso": "hls"})
+    out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt", doc_ids=["iso"], cfg=cfg)
+    assert out["results"] and {r["doc_id"] for r in out["results"]} == {"iso"}
+
+
+def test_search_keeps_old_when_successor_failed(cfg, indexed_store, fake_embedder):
+    indexed_store.replace_document(doc_rec("hls", status="failed", error="boom"), [])
+    _supersede(cfg, {"iso": "hls"})
+    out = tool_search(Searcher(indexed_store, fake_embedder), "tfdt", cfg=cfg)
+    assert out["results"][0]["doc_id"] == "iso"
+
+
+def test_list_documents_shows_superseded_by(cfg, indexed_store):
+    _supersede(cfg, {"iso": "hls"})
+    docs = {d["id"]: d for d in tool_list_documents(cfg, indexed_store)["documents"]}
+    assert docs["iso"]["superseded_by"] == "hls" and docs["hls"]["superseded_by"] is None
+
+
+def test_expand_and_verify_quote_work_on_hidden_doc(cfg, indexed_store):
+    from conftest import chunk_id_at
+    from research_rag.quote import tool_verify_quote
+    _supersede(cfg, {"iso": "hls"})
+    assert tool_expand(indexed_store, chunk_id_at(indexed_store, "iso", 0))["chunks"]
+    assert tool_verify_quote(indexed_store, "iso", "The tfdt box carries the base media decode time.")["found"]
+
+
+def test_instructions_and_docstring_describe_editions(cfg, indexed_store, fake_embedder):
+    from research_rag.server import INSTRUCTIONS
+    assert "only the latest edition" in INSTRUCTIONS and "all_editions" in INSTRUCTIONS
+    assert "Several editions of a spec may appear" not in INSTRUCTIONS
+    tools = asyncio.run(build_server(cfg, indexed_store, fake_embedder).list_tools())
+    search = next(t for t in tools if t.name == "search")
+    assert "all_editions" in search.input_schema["properties"] and "Older editions are hidden" in search.description

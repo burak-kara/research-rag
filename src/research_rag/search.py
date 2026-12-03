@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from research_rag.citation import format_citation
+from research_rag.config import Config
 from research_rag.embed import Embedder, EmbedError, format_query
+from research_rag.manifest import Manifest, superseded_ids
 from research_rag.rerank import RERANK_N, Reranker, RerankError, rerank_order
 from research_rag.store import Store
 
@@ -31,6 +33,14 @@ def build_fts_query(q: str) -> str | None:
         if runs:
             terms.append('"' + " ".join(runs) + '"')
     return " OR ".join(terms) or None
+
+
+def hidden_editions(cfg: Config | None, store: Store) -> frozenset[str]:
+    """Superseded editions that default search hides, read from the manifest on every call so an edit
+    applies without a restart. Without a config nothing is hidden."""
+    if cfg is None:
+        return frozenset()
+    return superseded_ids(Manifest.load(cfg).entries, store.indexed_ids())
 
 
 class IndexMismatch(EmbedError):
@@ -112,6 +122,10 @@ class Searcher:
             raise IndexMismatch(f"Index built with a different embedding config ({'; '.join(diffs)}) "
                                 "— run: research-rag index")
         self._checked_generation = gen
+
+    @property
+    def store(self) -> Store:
+        return self._store
 
     def is_empty(self) -> bool:
         return len(self._vectors()[1]) == 0
