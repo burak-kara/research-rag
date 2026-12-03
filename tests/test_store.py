@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from conftest import chunk, chunk_id_at, doc_rec, unit_vec
+from research_rag.indexer import doc_record
 from research_rag.manifest import Entry
 from research_rag.store import Store
 
@@ -121,11 +122,12 @@ def test_mark_failed_records_entry_fields(store):
     e = Entry(id="x", path="papers/x.pdf", sha256="abc", title="T", cite_as="C", type="paper",
               edition="2", origin=None, added="2026-01-01")
     store.replace_document(doc_rec("x"), [(chunk(0, "old"), unit_vec(0), 1)])
-    store.mark_failed(e, "/abs/x.pdf", "boom")
+    store.mark_failed(doc_record(e, "/abs/x.pdf", error="boom"))
     d = store.doc("x")
     assert (d.status, d.error, d.sha256, d.cite_as, d.title, d.edition, d.type, d.path) == \
         ("failed", "boom", "abc", "C", "T", "2", "paper", "/abs/x.pdf")
-    assert d.n_chunks == 0 and store.fts_search('"old"', 5, None, None) == []
+    assert (d.n_chunks, d.chunker_version, d.scanned) == (0, "", False)
+    assert store.fts_search('"old"', 5, None, None) == []
     assert store.all_vectors(None, None)[0].shape[0] == 0
 
 
@@ -136,7 +138,7 @@ def test_writes_stamp_indexed_at_in_utc(store, monkeypatch):
     monkeypatch.setattr("research_rag.store._now", lambda: "2099-01-01T00:00:00+00:00")
     e = Entry(id="b", path="papers/b.pdf", sha256="s", title="B", cite_as="B", type="paper",
               edition=None, origin=None, added="2026-01-01")
-    store.mark_failed(e, "/abs/b.pdf", "boom")
+    store.mark_failed(doc_record(e, "/abs/b.pdf", error="boom"))
     assert store.doc("b").indexed_at == "2099-01-01T00:00:00+00:00"
     assert store.last_indexed_at() == "2099-01-01T00:00:00+00:00"
 
@@ -211,3 +213,13 @@ def test_chunk_docs_maps_ids_to_documents(indexed_store):
     ids = [chunk_id_at(indexed_store, "seq", 1), chunk_id_at(indexed_store, "iso", 0)]
     assert indexed_store.chunk_docs([*ids, 999999]) == {ids[0]: "seq", ids[1]: "iso"}
     assert indexed_store.chunk_docs([]) == {}
+
+
+def test_exclude_ids_filters_both_rankers(store):
+    store.replace_document(doc_rec("p", type="paper"), [(chunk(i, f"x{i} shared"), unit_vec(i), 1) for i in range(5)])
+    store.replace_document(doc_rec("s", type="spec-pdf"), [(chunk(0, "x0 shared"), unit_vec(0), 1)])
+    assert store.all_vectors(None, None, exclude_ids={"p"})[0].shape[0] == 1
+    assert len(store.fts_search('"shared"', 50, None, None, exclude_ids={"p"})) == 1
+    assert store.all_vectors(["p"], None, exclude_ids={"s"})[0].shape[0] == 5
+    _, ids, docs = store.all_vectors_with_docs(None, None)
+    assert len(ids) == len(docs) == 6 and sorted(set(docs)) == ["p", "s"]

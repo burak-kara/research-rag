@@ -1,6 +1,7 @@
 """Hybrid BM25 + vector search with reciprocal rank fusion."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -79,18 +80,21 @@ class Searcher:
         self._fts_n = fts_n
         # Set when the reranker failed; reranking then stays off and search returns the fused order.
         self.rerank_error: str | None = None
-        # (generation, matrix, ids), swapped in one assignment so readers never see a mix
-        self._cache: tuple[int, np.ndarray, np.ndarray] | None = None
+        # (generation, matrix, ids, doc ids), swapped in one assignment so readers never see a mix
+        self._cache: tuple[int, np.ndarray, np.ndarray, np.ndarray] | None = None
         self._checked_generation: int | None = None  # generation whose metadata matched
 
-    def _vectors(self) -> tuple[np.ndarray, np.ndarray]:
-        """Unfiltered vector matrix, reloaded when the store generation changes."""
+    def _vectors(self, exclude_ids: Collection[str] = ()) -> tuple[np.ndarray, np.ndarray]:
+        """Unfiltered vector matrix, reloaded when the store generation changes, minus excluded documents."""
         gen = self._store.generation()
         cache = self._cache
         if cache is None or cache[0] != gen:
-            cache = (gen, *self._store.all_vectors(None, None))
+            cache = (gen, *self._store.all_vectors_with_docs(None, None))
             self._cache = cache
-        return cache[1], cache[2]
+        if not exclude_ids:
+            return cache[1], cache[2]
+        keep = ~np.isin(cache[3], list(exclude_ids))
+        return cache[1][keep], cache[2][keep]
 
     def _check_config(self) -> None:
         """Raise IndexMismatch if the index was embedded with a config the query path cannot use.
@@ -113,21 +117,26 @@ class Searcher:
         return len(self._vectors()[1]) == 0
 
     def search(self, query: str, k: int = 8, doc_ids: list[str] | None = None,
-               doc_types: list[str] | None = None) -> list[Hit]:
-        return self.search_with_sources(query, k, doc_ids, doc_types).hits
+               doc_types: list[str] | None = None, exclude_ids: Collection[str] = ()) -> list[Hit]:
+        return self.search_with_sources(query, k, doc_ids, doc_types, exclude_ids).hits
 
     def search_with_sources(self, query: str, k: int = 8, doc_ids: list[str] | None = None,
-                            doc_types: list[str] | None = None) -> SearchResult:
-        """Top-k hits, plus the documents that matched below them (`other_sources`)."""
+                            doc_types: list[str] | None = None, exclude_ids: Collection[str] = ()) -> SearchResult:
+        """Top-k hits, plus the documents that matched below them (`other_sources`).
+
+        `exclude_ids` documents are dropped inside each ranker, before its depth cut. Explicit `doc_ids` win:
+        when they are given, nothing is excluded.
+        """
         if not query.strip():
             return SearchResult([], [])
         k = max(1, min(k, MAX_K))
+        exclude = () if doc_ids is not None else exclude_ids
         self._check_config()
         qvec, _ = self._embedder.embed(format_query(query))
         if doc_ids is None and doc_types is None:
-            matrix, ids = self._vectors()
+            matrix, ids = self._vectors(exclude)
         else:
-            matrix, ids = self._store.all_vectors(doc_ids, doc_types)
+            matrix, ids = self._store.all_vectors(doc_ids, doc_types, exclude)
         if len(ids) == 0:
             return SearchResult([], [])
 
@@ -135,7 +144,7 @@ class Searcher:
         order = np.lexsort((ids, -scores))[:VEC_N]  # best first, ties by chunk id
         vector_ids = [int(ids[i]) for i in order]
         match = build_fts_query(query)
-        fts_ids = [cid for cid, _ in self._store.fts_search(match, self._fts_n, doc_ids, doc_types)] if match else []
+        fts_ids = [cid for cid, _ in self._store.fts_search(match, self._fts_n, doc_ids, doc_types, exclude)] if match else []
 
         fused: dict[int, float] = {}
         for ranking in (fts_ids, vector_ids):

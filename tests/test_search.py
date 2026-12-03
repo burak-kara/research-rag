@@ -191,7 +191,7 @@ def test_search_still_returns_hits(indexed_store, fake_embedder):
 def test_fts_depth_limits_full_text_ranker(indexed_store, fake_embedder, monkeypatch):
     calls = []
     real = indexed_store.fts_search
-    monkeypatch.setattr(indexed_store, "fts_search", lambda m, k, d, t: calls.append(k) or real(m, k, d, t))
+    monkeypatch.setattr(indexed_store, "fts_search", lambda m, k, d, t, *rest: calls.append(k) or real(m, k, d, t, *rest))
     Searcher(indexed_store, fake_embedder, fts_n=200).search(RRF_QUERY)
     Searcher(indexed_store, fake_embedder).search(RRF_QUERY)
     assert calls == [200, 50]
@@ -205,3 +205,55 @@ def test_max_k_is_independent_of_fts_depth():
 def test_blank_query_has_no_sources(indexed_store, fake_embedder):
     res = Searcher(indexed_store, fake_embedder).search_with_sources("  ", k=2)
     assert res.hits == [] and res.other_sources == []
+
+
+def test_exclude_ids_removes_document(indexed_store, fake_embedder):
+    hits = Searcher(indexed_store, fake_embedder).search("tfdt", exclude_ids={"iso"})
+    assert hits and all(h.doc_id != "iso" for h in hits)
+
+
+def _deep_store(tmp_path, fake_embedder):
+    """Doc 'old' has 60 chunks that beat all 3 chunks of doc 'new' in both rankers."""
+    from conftest import near_query
+    fake_embedder.vectors[format_query("zzdeep")] = near_query(1.0, 1)
+    store = Store(tmp_path / "deep.sqlite")
+    store.replace_document(doc_rec("old"), [(chunk(i, "zzdeep zzdeep zzdeep"), near_query(0.9, 10 + i), 3)
+                                            for i in range(60)])
+    store.replace_document(doc_rec("new"), [(chunk(i, "zzdeep and many other padding words here"),
+                                             near_query(0.5, 100 + i), 8) for i in range(3)])
+    return store
+
+
+def test_exclude_happens_before_depth_cut(tmp_path, fake_embedder):
+    store = _deep_store(tmp_path, fake_embedder)
+    s = Searcher(store, fake_embedder)
+    assert [h.doc_id for h in s.search("zzdeep", k=8, exclude_ids={"old"})] == ["new"] * 3
+    assert [h.doc_id for h in s.search("zzdeep", k=8, doc_types=["paper"], exclude_ids={"old"})] == ["new"] * 3
+
+
+def test_doc_ids_beats_exclude_ids(indexed_store, fake_embedder):
+    hits = Searcher(indexed_store, fake_embedder).search("tfdt", doc_ids=["iso"], exclude_ids={"iso"})
+    assert hits and {h.doc_id for h in hits} == {"iso"}
+
+
+def test_other_sources_never_lists_excluded(indexed_store, fake_embedder):
+    res = Searcher(indexed_store, fake_embedder).search_with_sources(RRF_QUERY, k=1, exclude_ids={"iso", "seq"})
+    assert not {s.doc_id for s in res.other_sources} & {"iso", "seq"}
+    assert not {h.doc_id for h in res.hits} & {"iso", "seq"}
+
+
+def test_no_exclusion_equals_today(indexed_store, fake_embedder):
+    s = Searcher(indexed_store, fake_embedder)
+    for q in (RRF_QUERY, "tfdt"):
+        a, b = s.search(q), s.search(q, exclude_ids=())
+        assert [(h.chunk_id, h.score) for h in a] == [(h.chunk_id, h.score) for h in b]
+
+
+def test_cached_vectors_masked_not_reloaded(indexed_store, fake_embedder, monkeypatch):
+    calls = []
+    real = indexed_store.all_vectors_with_docs
+    monkeypatch.setattr(indexed_store, "all_vectors_with_docs", lambda *a, **kw: calls.append(a) or real(*a, **kw))
+    s = Searcher(indexed_store, fake_embedder)
+    s.search("tfdt", exclude_ids={"iso"})
+    s.search(RRF_QUERY, exclude_ids={"seq"})
+    assert len(calls) == 1

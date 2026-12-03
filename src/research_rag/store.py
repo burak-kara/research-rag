@@ -1,7 +1,7 @@
 """SQLite store: documents, chunks with vector blobs, and an FTS5 index over chunk text."""
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -88,13 +88,17 @@ def _chunk(row: tuple) -> ChunkRecord:
     return ChunkRecord(*row[:4], json.loads(row[4]), *row[5:12], sections=json.loads(row[12]) if row[12] else [])
 
 
-def _filters(doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None) -> tuple[str, list]:
+def _filters(doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None,
+             exclude_ids: Collection[str] = ()) -> tuple[str, list]:
     """WHERE fragment (joined to documents as d) with placeholders only."""
     clauses, params = [], []
     for col, values in (("d.id", doc_ids), ("d.type", doc_types)):
         if values is not None:
             clauses.append(f"{col} IN ({','.join('?' * len(values))})")
             params.extend(values)
+    if exclude_ids:
+        clauses.append(f"d.id NOT IN ({','.join('?' * len(exclude_ids))})")
+        params.extend(sorted(exclude_ids))
     return "".join(f" AND {c}" for c in clauses), params
 
 
@@ -212,23 +216,30 @@ class Store:
     # queries
 
     def fts_search(self, match: str, k: int, doc_ids: Sequence[str] | None,
-                   doc_types: Sequence[str] | None) -> list[tuple[int, float]]:
-        where, params = _filters(doc_ids, doc_types)
+                   doc_types: Sequence[str] | None, exclude_ids: Collection[str] = ()) -> list[tuple[int, float]]:
+        where, params = _filters(doc_ids, doc_types, exclude_ids)
         sql = ("SELECT chunks_fts.rowid, bm25(chunks_fts) AS score FROM chunks_fts "
                "JOIN chunks ch ON ch.id = chunks_fts.rowid JOIN documents d ON d.id = ch.doc_id "
                f"WHERE chunks_fts MATCH ?{where} ORDER BY score LIMIT ?")
         return [(r[0], r[1]) for r in self._conn.execute(sql, [match, *params, k])]
 
-    def all_vectors(self, doc_ids: Sequence[str] | None,
-                    doc_types: Sequence[str] | None) -> tuple[np.ndarray, np.ndarray]:
-        where, params = _filters(doc_ids, doc_types)
-        rows = self._conn.execute("SELECT ch.id, ch.vector FROM chunks ch JOIN documents d ON d.id = ch.doc_id "
-                                  f"WHERE 1=1{where} ORDER BY ch.id", params).fetchall()
+    def all_vectors(self, doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None,
+                    exclude_ids: Collection[str] = ()) -> tuple[np.ndarray, np.ndarray]:
+        vecs, ids, _ = self.all_vectors_with_docs(doc_ids, doc_types, exclude_ids)
+        return vecs, ids
+
+    def all_vectors_with_docs(self, doc_ids: Sequence[str] | None, doc_types: Sequence[str] | None,
+                              exclude_ids: Collection[str] = ()) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Vectors, chunk ids and each chunk's doc id, in chunk id order."""
+        where, params = _filters(doc_ids, doc_types, exclude_ids)
+        rows = self._conn.execute("SELECT ch.id, ch.vector, ch.doc_id FROM chunks ch JOIN documents d "
+                                  f"ON d.id = ch.doc_id WHERE 1=1{where} ORDER BY ch.id", params).fetchall()
         ids = np.array([r[0] for r in rows], dtype=np.int64)
+        docs = np.array([r[2] for r in rows], dtype=object)
         if not rows:
-            return np.empty((0, DIMS), dtype=np.float32), ids
+            return np.empty((0, DIMS), dtype=np.float32), ids, docs
         vecs = np.frombuffer(b"".join(r[1] for r in rows), dtype="<f4").reshape(len(rows), -1)
-        return vecs.astype(np.float32), ids
+        return vecs.astype(np.float32), ids, docs
 
     def chunk(self, id: int) -> ChunkRecord | None:
         row = self._conn.execute(f"SELECT {_CHUNK_COLS} FROM chunks WHERE id = ?", (id,)).fetchone()
