@@ -25,9 +25,11 @@ class Question:
     # Every group is required; any one place in a group satisfies it.
     expected: tuple[tuple[Place, ...], ...]
     source: Literal["seed", "user"]
+    # True when the question names a version: its first search keeps superseded editions.
+    all_editions: bool = False
 
     @classmethod
-    def single(cls, q: str, doc_id: str, section: str | None, source: Literal["seed", "user"]) -> "Question":
+    def single(cls, q: str, doc_id: str, section: str | None, source: Literal["seed", "user"]) -> Question:
         return cls(q, ((Place(doc_id, section),),), source)
 
 
@@ -141,11 +143,14 @@ def _parse_question(i: int, entry: object) -> Question:
         raise QuestionsError(f"{where}: q must be a string, got {entry['q']!r}")
     if entry["source"] not in ("seed", "user"):
         raise QuestionsError(f"{where}: source must be 'seed' or 'user', got {entry['source']!r}")
+    all_editions = entry.get("all_editions", False)
+    if not isinstance(all_editions, bool):
+        raise QuestionsError(f"{where}: all_editions must be true or false, got {all_editions!r}")
     if "expected" in entry:
         expected = _parse_expected(where, entry["expected"])
     else:
         expected = ((_parse_place(where, entry),),)
-    return Question(q=entry["q"], expected=expected, source=entry["source"])
+    return Question(q=entry["q"], expected=expected, source=entry["source"], all_editions=all_editions)
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -188,56 +193,72 @@ def _follow_up_docs(hits, other_sources, follow: int, follow_other: int) -> list
     return hit_docs + [s.doc_id for s in other_sources[:follow_other]]
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    """One question's searches, scored."""
+    rank: int | None  # first answer hit in the first search, 1-based
+    latency_s: float  # of the first search
+    top: list[str]  # doc ids of the first search's hits
+    doc_ok: bool  # every group's document is among all hits
+    found: list[bool]  # per group: an answer hit is among all hits
+    reach: int | None  # follow-up mode, multi-group only: groups whose document the first search surfaced
+
+
+def _score(searcher, question: Question, k: int, follow: int, follow_other: int, follow_k: int,
+           hidden: frozenset[str]) -> _Outcome:
+    exclude = frozenset() if question.all_editions else hidden
+    start = time.perf_counter()
+    if follow:
+        first = searcher.search_with_sources(question.q, k=k, exclude_ids=exclude)
+        hits, other = first.hits, first.other_sources
+    else:
+        hits, other = searcher.search(question.q, k=k, exclude_ids=exclude), []
+    latency = time.perf_counter() - start
+    places = [p for group in question.expected for p in group]
+    rank = next((i for i, h in enumerate(hits, start=1) if any(_is_answer(h, p) for p in places)), None)
+    reach = None
+    if follow and len(question.expected) > 1:
+        seen = {h.doc_id for h in hits} | {s.doc_id for s in other}
+        reach = sum(any(p.doc_id in seen for p in g) for g in question.expected)
+    top = [h.doc_id for h in hits]
+    if follow:
+        for d in _follow_up_docs(hits, other, follow, follow_other):
+            hits = hits + searcher.search(question.q, k=follow_k, doc_ids=[d])
+    doc_ok = all(any(h.doc_id == p.doc_id for h in hits for p in group) for group in question.expected)
+    found = [any(_is_answer(h, p) for h in hits for p in group) for group in question.expected]
+    return _Outcome(rank, latency, top, doc_ok, found, reach)
+
+
 def run_eval(searcher, questions: list[Question], k: int = 8, follow: int = 0, follow_other: int = 0,
-             follow_k: int = 5) -> EvalResult:
+             follow_k: int = 5, hidden: frozenset[str] = frozenset()) -> EvalResult:
     """Score one search per question; with follow > 0, also score the client's follow-up protocol.
 
     Follow-up mode copies the MCP client: one unfiltered search, then one doc_ids search (k=follow_k) for each
     of at most `follow` documents, `follow_other` of them taken from other_sources. Recall, groups and
     missing are scored on the union of all hits; rank, latency and distinct docs stay from the first search.
     """
-    doc_hits = section_hits = section_total = 0
+    outcomes = [_score(searcher, q, k, follow, follow_other, follow_k, hidden) for q in questions]
+    section_hits = section_total = 0
     misses: list[tuple[str, list[str]]] = []
-    ranks: list[int | None] = []
-    latencies: list[float] = []
     groups: list[tuple[int, int]] = []
     reach: list[tuple[int, int]] = []
-    distinct: list[int] = []
     missing: dict[str, list[str]] = {}
-    for question in questions:
-        start = time.perf_counter()
-        if follow:
-            first = searcher.search_with_sources(question.q, k=k)
-            hits, other = first.hits, first.other_sources
-        else:
-            hits, other = searcher.search(question.q, k=k), []
-        latencies.append(time.perf_counter() - start)
-        distinct.append(len({h.doc_id for h in hits}))
-        places = [p for group in question.expected for p in group]
-        rank = next((i for i, h in enumerate(hits, start=1) if any(_is_answer(h, p) for p in places)), None)
-        ranks.append(rank)
-        if follow and len(question.expected) > 1:
-            seen = {h.doc_id for h in hits} | {s.doc_id for s in other}
-            reach.append((sum(any(p.doc_id in seen for p in g) for g in question.expected), len(question.expected)))
-        top = [h.doc_id for h in hits]
-        if follow:
-            for d in _follow_up_docs(hits, other, follow, follow_other):
-                hits = hits + searcher.search(question.q, k=follow_k, doc_ids=[d])
-        doc_ok = all(any(h.doc_id == p.doc_id for h in hits for p in group) for group in question.expected)
-        doc_hits += doc_ok
-        found = [any(_is_answer(h, p) for h in hits for p in group) for group in question.expected]
+    for question, o in zip(questions, outcomes, strict=True):
         section_ok = True
-        if any(p.section is not None for p in places):
+        if any(p.section is not None for group in question.expected for p in group):
             section_total += 1
-            section_ok = all(found)
+            section_ok = all(o.found)
             section_hits += section_ok
         if len(question.expected) > 1:
-            groups.append((sum(found), len(found)))
-            if not all(found):
-                missing[question.q] = [_label(g) for g, ok in zip(question.expected, found) if not ok]
-        if not (doc_ok and section_ok):
-            misses.append((question.q, top))
-    return EvalResult(n=len(questions), doc_recall=_ratio(doc_hits, len(questions)),
+            groups.append((sum(o.found), len(o.found)))
+            if not all(o.found):
+                missing[question.q] = [_label(g) for g, ok in zip(question.expected, o.found, strict=True) if not ok]
+            if o.reach is not None:
+                reach.append((o.reach, len(question.expected)))
+        if not (o.doc_ok and section_ok):
+            misses.append((question.q, o.top))
+    return EvalResult(n=len(questions), doc_recall=_ratio(sum(o.doc_ok for o in outcomes), len(questions)),
                       section_recall=_ratio(section_hits, section_total), misses=misses,
-                      ranks=ranks, latencies_s=latencies, groups=groups, distinct_docs=distinct, missing=missing,
+                      ranks=[o.rank for o in outcomes], latencies_s=[o.latency_s for o in outcomes],
+                      groups=groups, distinct_docs=[len(set(o.top)) for o in outcomes], missing=missing,
                       reach=reach)

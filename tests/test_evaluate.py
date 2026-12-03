@@ -17,7 +17,7 @@ class StubSearcher:
         self.results = results
         self.k = None
 
-    def search(self, q, k=8):
+    def search(self, q, k=8, exclude_ids=()):
         self.k = k
         return self.results.get(q, [])
 
@@ -173,7 +173,7 @@ def test_section_match_uses_every_covered_section():
     from types import SimpleNamespace
     from research_rag.evaluate import Question, run_eval
     hit = SimpleNamespace(doc_id="rfc9221", section="5.3", sections=["5.3", "5.4"])
-    s = SimpleNamespace(search=lambda q, k: [hit])
+    s = SimpleNamespace(search=lambda q, k, exclude_ids=(): [hit])
     r = run_eval(s, [Question.single("q", "rfc9221", "5.4", "seed")], k=3)
     assert r.section_recall == 1.0
 
@@ -285,12 +285,12 @@ class FollowStub:
         self.other = other
         self.calls = []
 
-    def search(self, q, k=8, doc_ids=None):
+    def search(self, q, k=8, doc_ids=None, exclude_ids=()):
         d = doc_ids[0] if doc_ids else None
         self.calls.append((q, d))
         return self.results.get((q, d), [])[:k]
 
-    def search_with_sources(self, q, k=8):
+    def search_with_sources(self, q, k=8, exclude_ids=()):
         from research_rag.search import SearchResult
         self.calls.append((q, None))
         return SearchResult(self.results.get((q, None), [])[:k], self.other.get(q, []))
@@ -399,3 +399,66 @@ def test_cli_eval_fts_depth(cfg, monkeypatch, capsys):
     assert "fts depth: 50" in capsys.readouterr().out
     assert depths == [200, 50]
     assert cli.main(["eval", "--fts-depth", "0"]) == 2
+
+
+def test_all_editions_key_parses(tmp_path):
+    f = tmp_path / "q.yaml"
+    f.write_text("questions:\n  - {q: a, doc_id: d, source: seed, all_editions: true}\n  - {q: b, doc_id: d, source: seed}\n")
+    assert [q.all_editions for q in load_questions(f)] == [True, False]
+
+
+def test_all_editions_must_be_bool(tmp_path):
+    from research_rag.evaluate import QuestionsError
+    f = tmp_path / "q.yaml"
+    f.write_text("questions:\n  - {q: a, doc_id: d, source: seed, all_editions: 'yes'}\n")
+    with pytest.raises(QuestionsError, match="question 1: all_editions must be true or false"):
+        load_questions(f)
+
+
+class ExcludeSpy:
+    """Records (query, doc_ids, exclude_ids) for every call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def search(self, q, k=8, doc_ids=None, exclude_ids=()):
+        self.calls.append((q, doc_ids, frozenset(exclude_ids)))
+        return [hit("d", None)]
+
+    def search_with_sources(self, q, k=8, exclude_ids=()):
+        from research_rag.search import SearchResult
+        self.calls.append((q, None, frozenset(exclude_ids)))
+        return SearchResult([hit("d", None)], [])
+
+
+def test_run_eval_passes_hidden_unless_question_asks():
+    hidden = frozenset({"old"})
+    qs = [Question.single("plain", "d", None, "seed"),
+          Question(q="versioned", expected=((Place("d"),),), source="seed", all_editions=True)]
+    spy = ExcludeSpy()
+    run_eval(spy, qs, hidden=hidden)
+    assert spy.calls == [("plain", None, hidden), ("versioned", None, frozenset())]
+    spy = ExcludeSpy()
+    run_eval(spy, qs[:1], hidden=hidden, follow=1)
+    assert spy.calls == [("plain", None, hidden), ("plain", ["d"], frozenset())]
+
+
+def test_cli_eval_reports_editions_mode(cfg, monkeypatch, capsys):
+    import json
+    from conftest import chunk, doc_rec
+    from research_rag.store import Store
+
+    store = Store(cfg.index_path)
+    for d in ("old", "new"):
+        store.replace_document(doc_rec(d), [(chunk(0, "alpha beta", ["H"]), FakeEmbedder().embed("x")[0], 5)])
+    store.close()
+    rows = [{"id": d, "path": f"papers/{d}.pdf", "sha256": d, "title": d, "cite_as": d, "type": "paper",
+             "edition": None, "origin": None, "added": "2026-12-03"} for d in ("old", "new")]
+    rows[0]["superseded_by"] = "new"
+    (cfg.library_dir / "manifest.json").write_text(json.dumps({"entries": rows}))
+    monkeypatch.setattr(cli, "make_embedder", lambda c: FakeEmbedder())
+    _write_questions(cfg, "questions:\n  - {q: alpha, doc_id: old, source: seed}\n")
+    assert cli.main(["eval"]) == 4
+    assert "editions: latest (1 hidden)" in capsys.readouterr().out
+    assert cli.main(["eval", "--all-editions"]) == 0
+    assert "editions: all" in capsys.readouterr().out

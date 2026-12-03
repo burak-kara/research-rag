@@ -14,7 +14,8 @@ from research_rag.embed import EmbedError, make_embedder
 from research_rag.evaluate import DOC_BAR, SECTION_BAR, load_questions, run_eval
 from research_rag.fetch import run_fetch
 from research_rag.indexer import run_index, status_rows
-from research_rag.manifest import DocType, Manifest, OutsideLibrary, UnsupportedType, add, edition_warnings, scan
+from research_rag.manifest import (DocType, Manifest, OutsideLibrary, UnsupportedType, add, edition_warnings, scan,
+                           superseded_ids)
 from research_rag.meta import run_meta
 from research_rag.rerank import make_reranker
 from research_rag.search import FTS_N, Searcher
@@ -130,8 +131,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         reranker = make_reranker({**os.environ, "RESEARCH_RAG_RERANK": "1"}) if args.rerank else make_reranker()
         searcher = Searcher(store, make_embedder(cfg), reranker, fts_n=args.fts_depth)
+        hidden = frozenset() if args.all_editions else superseded_ids(Manifest.load(cfg).entries, _indexed_ids(store))
         result = run_eval(searcher, questions, k=args.k, follow=args.follow, follow_other=args.follow_other,
-                          follow_k=args.follow_k)
+                          follow_k=args.follow_k, hidden=hidden)
     except EmbedError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -142,6 +144,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return 1
     print(f"questions: {result.n} (k={args.k}, rerank: {reranker.name if reranker else 'off'})")
     print(f"fts depth: {args.fts_depth}")
+    print("editions: all" if args.all_editions else f"editions: latest ({len(hidden)} hidden)")
     if args.follow:
         print(f"follow-up: {args.follow} searches × k={args.follow_k}, {args.follow_other} from other_sources")
     print(f"doc recall:     {result.doc_recall:.3f} (bar {DOC_BAR:.2f})")
@@ -263,6 +266,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--follow-k", type=int, default=5, metavar="K", help="k of each follow-up search")
     p_eval.add_argument("--fts-depth", type=int, default=FTS_N, metavar="N",
                         help=f"chunks the full-text ranker contributes to fusion (default {FTS_N})")
+    p_eval.add_argument("--all-editions", action="store_true",
+                        help="keep superseded editions in every search (the behaviour before 2026-12-03)")
     p_eval.set_defaults(func=_cmd_eval)
     return parser
 
