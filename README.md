@@ -25,10 +25,9 @@ current directory. A variable already set in the environment wins, and a blank v
 
 ## Library layout
 
-The public repository ships no documents: bring your own. They live under `$RESEARCH_RAG_HOME/library/`, in any
-folder structure you like (`papers/`, `specs/`, `ietf-drafts/`). `library/manifest.json`, written by
-`research-rag scan` and `research-rag add`, records each document's id, path, hash, title, `cite_as`, type and edition.
-Keep `library/` under version control if you want it recoverable. `index/` is derived and gitignored.
+Documents live under `library/`, in any folder structure you like (`papers/`, `specs/`,
+`ietf-drafts/`, `own-work/`). They are listed in `library/manifest.json`, which records
+each document's id, path, hash, title, `cite_as`, type and edition. `index/` is derived and gitignored.
 
 Supported formats:
 
