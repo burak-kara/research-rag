@@ -1,1 +1,1 @@
-See CLAUDE.md.
+Agent instructions are in [CLAUDE.md](CLAUDE.md).

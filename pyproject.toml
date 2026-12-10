@@ -2,6 +2,9 @@
 name = "research-rag"
 version = "0.1.0"
 description = "Local RAG over a library of research papers, specifications and Internet-Drafts"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Burak Kara", email = "git-8f4cb@burak-kara.dev" }
 ]
