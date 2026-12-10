@@ -25,9 +25,10 @@ current directory. A variable already set in the environment wins, and a blank v
 
 ## Library layout
 
-Documents live under `library/`, in any folder structure you like (`papers/`, `specs/`,
-`ietf-drafts/`, `own-work/`). They are listed in `library/manifest.json`, which records
-each document's id, path, hash, title, `cite_as`, type and edition. `index/` is derived and gitignored.
+Documents live under `$RESEARCH_RAG_HOME/library/`, in any folder structure you like. `library/manifest.json`,
+written by `research-rag scan` and `research-rag add`, records each document's id, path, hash, title, `cite_as`, type
+and edition. Keep `library/` under version control if you want it recoverable. `index/` is derived and
+gitignored.
 
 Supported formats:
 
@@ -84,13 +85,13 @@ Show per-document status (id, type, status, chunk count, indexed at, note), foll
 uv run research-rag status
 ```
 
-Measure retrieval quality against `eval/questions.yaml` (doc and section recall at k, MRR,
+Measure retrieval quality against a questions file (default `eval/questions.yaml`; doc and section recall at k, MRR,
 recall@1/3, search latency):
 
 ```sh
 uv run research-rag eval --k 8
-uv run research-rag eval --questions eval/extra.yaml   # harder draft questions, awaiting review
 uv run research-rag eval --rerank                           # same, with the experimental reranker
+uv run research-rag eval --questions my-questions.yaml --follow 8   # doc_ids follow-ups, as the MCP client runs them
 ```
 
 `--follow B` copies the MCP client's protocol: after the first search it runs up to B searches filtered to
@@ -197,24 +198,23 @@ is omitted when there is neither. Pages use the printed page label when the PDF 
 
 ## Evaluation questions
 
-`eval/questions.yaml` holds the questions `research-rag eval` runs. Each entry:
+A questions file (default `eval/questions.yaml`) holds the questions `research-rag eval` runs. Each entry:
 
 ```yaml
-- q: "What does the EXT-X-TARGETDURATION tag specify in an HLS media playlist?"
-  doc_id: draft-pantos-hls-rfc8216bis-22  # manifest id of the answering document
-  section: "4.4.3"                        # quoted string, or null; prefix match (4.4 matches 4.4.3)
-  source: user                         # seed = shipped with the repo, user = yours
+- q: "What does the FOO header specify?"
+  doc_id: example-spec-02   # manifest id of the answering document
+  section: "4.4.3"          # quoted string, or null; prefix match (4.4 matches 4.4.3)
+  source: user              # seed = drafted with the library, user = yours
 ```
 
 When the answer is in several places, give `expected` instead of `doc_id` and `section`. It is a list of
 groups: every group is required, and any one place in a group satisfies it:
 
 ```yaml
-- q: "How does content steering work in HLS and DASH?"
+- q: "How do the two example specs define FOO?"
   expected:
-    - [{doc_id: draft-pantos-hls-rfc8216bis-22, section: "7"}]
-    - [{doc_id: draft-pantos-content-steering-05}]
-    - [{doc_id: dash-content-steering, section: "5"}]
+    - [{doc_id: example-spec-02, section: "7"}]
+    - [{doc_id: other-spec-05}, {doc_id: other-spec-04}]
   source: user
 ```
 

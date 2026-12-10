@@ -32,5 +32,3 @@
 - Search returns at most `k=8` by default. RRF constant 60; each ranker contributes its top 50. A per-source cap (at most 2 hits per document in the top k) failed its gate (seed MRR 0.794 → 0.750, doc recall 1.000 → 0.867) and was dropped.
 - Reranking is experimental and opt-in (`RESEARCH_RAG_RERANK=1`, `research-rag eval --rerank`): a sequence-classification cross-encoder reorders the top 15 fused hits at 512 tokens. It failed its gate (held-out MRR 0.794 → 0.724), so it stays off by default. With it off, torch is never imported.
 
-## Spec
-

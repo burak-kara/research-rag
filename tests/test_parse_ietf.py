@@ -64,7 +64,7 @@ def test_ietf_unpaginated_text_has_no_pages(tmp_path):
     assert any(b.section for b in doc.blocks if b.kind == "heading")
 
 
-REAL = Path(__file__).parents[1] / "library/ietf-drafts/draft-ietf-moq-transport-23.txt"
+REAL = next((Path(__file__).parents[1] / "library").rglob("draft-ietf-moq-transport-23.txt"), Path("/nonexistent"))
 
 
 @pytest.mark.skipif(not REAL.exists(), reason="library file not present")
